@@ -3621,7 +3621,7 @@ async function reloadData(profile) {
   mergeEntries(d.entries);
   S.meId = profile.id;
   if (isReviewer() && !S.team.find(m => m.id === S.ui.activeMember)) S.ui.activeMember = (S.team.find(m => m.id === S.meId) || S.team[0])?.id || null;
-  if (!isReviewer() && ['team', 'approvals'].includes(S.ui.tab)) S.ui.tab = 'dashboard';
+  if ((!isReviewer() && ['team', 'approvals'].includes(S.ui.tab)) || (!isLeader() && S.ui.tab === 'settings')) S.ui.tab = 'dashboard';
   _asOf = null;
 }
 
@@ -3968,18 +3968,20 @@ const NAV = [
     { id: 'learning', label: 'Learning Hours', icon: 'book' },
     { id: 'system', label: 'System Issues', icon: 'monitor' },
   ] },
-  { group: 'Configuration', items: [{ id: 'settings', label: 'Settings & Targets', icon: 'sliders' }] },
+  { group: 'Configuration', items: [{ id: 'settings', label: 'Settings & Targets', icon: 'sliders', leaderOnly: true }] },
 ];
 
+// Settings & Targets is for the Owner and Team Leaders only; Team and Approvals for reviewers.
+const navVisible = (i) => (!i.reviewerOnly || isReviewer()) && (!i.leaderOnly || isLeader());
 function sidebarNav() {
   const score = calc(activeId(), S.ui.month, curDay()).total;
   return `
   <nav class="flex-1 overflow-y-auto thin-scroll px-3 py-4 space-y-6" aria-label="Sheets">
-    ${NAV.map(g => `
+    ${NAV.filter(g => g.items.some(navVisible)).map(g => `
       <div>
         <p class="px-3 mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">${t(g.group)}</p>
         <ul class="space-y-0.5">
-          ${g.items.filter(i => !i.reviewerOnly || isReviewer()).map(i => {
+          ${g.items.filter(navVisible).map(i => {
             const active = S.ui.tab === i.id;
             let b = '';
             if (i.id === 'team') b = `<span class="ms-auto text-[11px] font-semibold px-1.5 py-0.5 rounded-md ${active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}">${S.team.length}</span>`;
@@ -4057,7 +4059,7 @@ function viewTab() {
     case 'approvals': return isReviewer() ? viewApprovals() : viewDashboard();
     case 'dashboard': return viewDashboard();
     case 'monthly': return viewMonthly();
-    case 'settings': return viewSettings();
+    case 'settings': return isLeader() ? viewSettings() : viewDashboard();
     default: return LOGS[S.ui.tab] ? viewLog(S.ui.tab) : viewDashboard();
   }
 }
