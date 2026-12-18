@@ -11,6 +11,8 @@ import {
   collection, query, where, writeBatch, connectFirestoreEmulator,
 } from 'firebase/firestore';
 
+import { read as readWorkbook, utils as xlsxUtils } from 'xlsx';
+
 let config, app, auth, db;
 
 const FB = {
@@ -110,6 +112,18 @@ const FB = {
     await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, current));
     await updatePassword(user, next);
     await updateDoc(doc(db, 'users', user.uid), { mustChangePassword: false });
+  },
+
+  // Reads the first sheet of an Excel or CSV file into an array of rows (arrays of cell text).
+  readSheet(buffer) {
+    const wb = readWorkbook(buffer, { type: 'array' });
+    for (const name of wb.SheetNames) {
+      const rows = xlsxUtils.sheet_to_json(wb.Sheets[name], { header: 1, blankrows: false, defval: '', raw: false })
+        .map(r => r.map(v => String(v ?? '').trim()))
+        .filter(r => r.some(v => v !== ''));
+      if (rows.length) return { sheet: name, rows };
+    }
+    return { sheet: wb.SheetNames[0] || '', rows: [] };
   },
 
   async importEntries(rows, onProgress) {
