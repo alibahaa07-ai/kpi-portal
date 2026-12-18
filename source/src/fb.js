@@ -36,7 +36,8 @@ const FB = {
     const s = await getDoc(doc(db, 'users', uid));
     return s.exists() ? { id: uid, ...s.data() } : null;
   },
-  async adminExists() { return (await getDoc(doc(db, 'config', 'admin'))).exists(); },
+  // The owner: the account that set the portal up. null before anyone has.
+  async ownerUid() { const s = await getDoc(doc(db, 'config', 'admin')); return s.exists() ? s.data().uid : null; },
   async claimAdmin(user, name) {
     const b = writeBatch(db);
     b.set(doc(db, 'config', 'admin'), { uid: user.uid });
@@ -52,12 +53,12 @@ const FB = {
 
   // Team leader / senior: every profile, the given year's entries, and pending entries of any year.
   // Specialist: own profile and all own entries.
-  async loadAll(profile, year) {
-    const reviewer = profile.role === 'leader' || profile.role === 'senior';
+  async loadAll(profile, year, reviewer, ownerUid) {
     let users;
     if (reviewer) users = (await getDocs(collection(db, 'users'))).docs.map(d => ({ id: d.id, ...d.data() }));
     else users = [profile];
-    const team = users.filter(u => u.role === 'specialist' || u.role === 'senior');
+    // Everyone except the owner and disabled accounts is on the team sheet.
+    const team = users.filter(u => u.id !== ownerUid && !u.disabled);
     let entries;
     if (reviewer) {
       const [ofYear, pending] = await Promise.all([
@@ -95,6 +96,7 @@ const FB = {
   },
   removeMember(uid) { return deleteDoc(doc(db, 'users', uid)); },
   setRole(uid, role) { return updateDoc(doc(db, 'users', uid), { role }); },
+  setDisabled(uid, disabled) { return updateDoc(doc(db, 'users', uid), { disabled }); },
   async updateMany(ids, patch) {
     for (let i = 0; i < ids.length; i += 400) {
       const b = writeBatch(db);

@@ -3,33 +3,43 @@ service cloud.firestore {
   match /databases/{database}/documents {
     function signedIn() { return request.auth != null; }
     function userDoc() { return /databases/$(database)/documents/users/$(request.auth.uid); }
-    function isMember() { return signedIn() && exists(userDoc()); }
+    function adminDoc() { return /databases/$(database)/documents/config/admin; }
+    // A member has a profile that is not disabled.
+    function isMember() { return signedIn() && exists(userDoc()) && get(userDoc()).data.get('disabled', false) != true; }
     function role() { return get(userDoc()).data.role; }
-    function isLeader() { return isMember() && role() == 'leader'; }
-    // Team leaders and seniors review (approve or reject) specialists' entries.
-    function isReviewer() { return isMember() && (role() == 'leader' || role() == 'senior'); }
+    // The owner is the account that set the portal up (config/admin). It can do everything.
+    function isOwner() { return isMember() && exists(adminDoc()) && get(adminDoc()).data.uid == request.auth.uid; }
+    function isLeader() { return isOwner() || (isMember() && role() == 'leader'); }
+    // Owner, team leaders and seniors review (approve or reject) specialists' entries.
+    function isReviewer() { return isLeader() || (isMember() && role() == 'senior'); }
+    function staffRole(r) { return r == 'specialist' || r == 'senior'; }
 
-    // Marks that the first team leader (admin) has been set up. Can be created once, never changed.
+    // Marks the owner. Can be created once, never changed.
     match /config/admin {
       allow read: if signedIn();
       allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
       allow update, delete: if false;
     }
 
-    // Profiles: everyone reads their own; reviewers read all; only team leaders create, change roles or remove.
+    // Profiles. The owner manages every account except its own role and status.
+    // A team leader adds Specialists and Seniors and moves people between those two roles.
     // A user may only clear their own "must change password" flag.
     match /users/{uid} {
       allow read: if signedIn() && (request.auth.uid == uid || isReviewer());
-      allow create: if isLeader()
+      allow create: if (isOwner() && request.resource.data.get('disabled', false) == false)
+        || (isLeader() && staffRole(request.resource.data.role) && request.resource.data.get('disabled', false) == false)
         || (signedIn() && request.auth.uid == uid
             && request.resource.data.role == 'leader'
-            && !exists(/databases/$(database)/documents/config/admin)
-            && getAfter(/databases/$(database)/documents/config/admin).data.uid == request.auth.uid);
-      allow update: if isLeader()
+            && !exists(adminDoc())
+            && getAfter(adminDoc()).data.uid == request.auth.uid);
+      allow update: if (isOwner() && uid != request.auth.uid)
+        || (isLeader() && uid != request.auth.uid
+            && staffRole(resource.data.role) && staffRole(request.resource.data.role)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'name', 'market']))
         || (signedIn() && request.auth.uid == uid
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mustChangePassword'])
             && request.resource.data.mustChangePassword == false);
-      allow delete: if isLeader();
+      allow delete: if isOwner() && uid != request.auth.uid;
     }
 
     match /settings/{id} {

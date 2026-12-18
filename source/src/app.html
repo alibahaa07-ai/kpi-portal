@@ -328,7 +328,7 @@ function defaultUi() {
 function loadUi() { try { return JSON.parse(localStorage.getItem(UI_KEY) || 'null') || {}; } catch (e) { return {}; } }
 let S = { settings: clone(DEFAULT_SETTINGS), team: [], users: [], logs: emptyLogs(), ui: { ...defaultUi(), ...loadUi(), drawer: false, lang: 'en' }, meId: null };
 let SESSION = null;       // { uid, name, email, role }
-let PHASE = 'loading';    // loading | noconfig | signin | claim | noaccess | error | app
+let PHASE = 'loading';    // loading | noconfig | signin | claim | setpw | noaccess | disabled | error | app
 let PHASE_MSG = '';
 let CURRENT_USER = null;
 function save() {
@@ -375,10 +375,11 @@ function setPeriod(y, m, d, mode) {
   else render();
 }
 async function reloadData(profile) {
-  const d = await FB.loadAll(profile, S.ui.year);
-  LOADED = profile.role === 'leader' ? new Set([S.ui.year]) : 'all';
-  S.team = d.team.map(u => ({ id: u.id, name: u.name || u.email, market: u.market || 'UAE', email: u.email || '', role: u.role }));
-  S.users = d.users.map(u => ({ id: u.id, name: u.name || u.email, market: u.market || 'UAE', email: u.email || '', role: u.role }));
+  const d = await FB.loadAll(profile, S.ui.year, isReviewer(), OWNER_UID);
+  LOADED = isReviewer() ? new Set([S.ui.year]) : 'all';
+  const pick = (u) => ({ id: u.id, name: u.name || u.email, market: u.market || 'UAE', email: u.email || '', role: u.role, disabled: !!u.disabled });
+  S.team = d.team.map(pick);
+  S.users = d.users.map(pick);
   S.settings = d.settings ? { ...clone(DEFAULT_SETTINGS), ...d.settings } : clone(DEFAULT_SETTINGS);
   S.logs = emptyLogs();
   mergeEntries(d.entries);
@@ -576,7 +577,7 @@ function openAddMember() {
           <p class="mt-1 text-xs text-slate-500">${t('At least 6 characters. Give it to the person with their email.')}</p></div>
         <div class="grid grid-cols-2 gap-3">
           <div><label class="${LABEL}" for="mmarket">${t('Market')}</label><select id="mmarket" name="market" class="${INPUT}">${MARKETS.map(m => `<option value="${m}">${m}</option>`).join('')}</select></div>
-          <div><label class="${LABEL}" for="mrole">${t('Role')}</label><select id="mrole" name="role" class="${INPUT}">${ROLES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
+          <div><label class="${LABEL}" for="mrole">${t('Role')}</label><select id="mrole" name="role" class="${INPUT}">${assignableRoles().map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
         </div>
         <p id="member-err" role="alert" class="hidden text-sm text-rose-600 dark:text-rose-400"></p>
       </div>
@@ -683,6 +684,8 @@ function viewStatus() {
          <p id="pw-err" role="alert" class="hidden p-3 rounded-lg bg-rose-50 border border-rose-200 text-sm text-rose-700 dark:bg-rose-950/40 dark:border-rose-900 dark:text-rose-300"></p>
          <button id="pw-btn" class="${BTN_P} w-full disabled:opacity-60">Save password and continue</button>
        </form>`, signOutBtn);
+    case 'disabled': return box(iconWrap('lock', 'bg-rose-100 text-rose-700'), 'Account disabled',
+      `<p>This account has been disabled. Contact the portal owner if you think this is a mistake.</p><p class="mt-2 font-semibold">${esc(CURRENT_USER?.email || '')}</p>`, signOutBtn);
     case 'noaccess': return box(iconWrap('lock', 'bg-rose-100 text-rose-700'), t('No access yet'),
       `<p>${t('Your login works, but your team leader has not given this account access to the portal yet.')}</p><p class="mt-2 font-semibold">${esc(CURRENT_USER?.email || '')}</p>`, signOutBtn);
     default: return box(iconWrap('alert', 'bg-rose-100 text-rose-700'), t('Something went wrong'), `<p>${esc(PHASE_MSG)}</p>`,
@@ -693,11 +696,20 @@ function viewStatus() {
 /* ============================================================
    APP SHELL
    ============================================================ */
-const isLeader = () => SESSION?.role === 'leader';
-// Team leaders and seniors see the whole team and approve specialists' entries.
-const isReviewer = () => SESSION?.role === 'leader' || SESSION?.role === 'senior';
+// The owner is the one account that set the portal up (config/admin). It can do everything,
+// including managing Team Leaders and deleting or disabling any other account.
+let OWNER_UID = null;
+const isOwner = () => !!SESSION?.owner;
+const isLeader = () => isOwner() || SESSION?.role === 'leader';
+// Owner, team leaders and seniors see the whole team and approve specialists' entries.
+const isReviewer = () => isLeader() || SESSION?.role === 'senior';
 const ROLES = [['specialist', 'Claims Specialist'], ['senior', 'Senior'], ['leader', 'Team Leader']];
 const roleLabel = (r) => (ROLES.find(x => x[0] === r) || ROLES[0])[1];
+const myRoleLabel = () => isOwner() ? 'Owner' : roleLabel(SESSION.role);
+// Roles the signed-in user may hand out: the owner any role, a team leader Specialist or Senior.
+const assignableRoles = () => isOwner() ? ROLES : ROLES.filter(([v]) => v !== 'leader');
+// Whose role the signed-in user may change: never their own or the owner's; a team leader only Specialists and Seniors.
+const canManage = (u) => u && u.id !== S.meId && u.id !== OWNER_UID && (isOwner() || (isLeader() && u.role !== 'leader'));
 // Approval of a log row. Rows saved before approvals existed have no field and count as approved.
 const approvalOf = (r) => r.approval || 'approved';
 const counts = (r) => approvalOf(r) === 'approved';
@@ -778,7 +790,7 @@ function viewShell() {
       <div class="ms-auto flex items-center gap-1.5 sm:gap-2">
         ${periodPicker()}
         <button data-action="toggle-theme" class="${ICON_BTN}" aria-label="${t(dark ? 'Light mode' : 'Dark mode')}">${ic(dark ? 'sun' : 'moon')}</button>
-        <span class="hidden md:inline-flex items-center gap-2 h-9 px-3 rounded-full border border-brandteal/30 bg-brandteal/10 text-brandteal dark:text-teal-300 text-xs font-semibold">${ic(isReviewer() ? 'users' : 'shield', 'w-3.5 h-3.5')}${roleLabel(SESSION.role)}</span>
+        <span class="hidden md:inline-flex items-center gap-2 h-9 px-3 rounded-full border border-brandteal/30 bg-brandteal/10 text-brandteal dark:text-teal-300 text-xs font-semibold">${ic(isReviewer() ? 'users' : 'shield', 'w-3.5 h-3.5')}${myRoleLabel()}</span>
         <span class="hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-full bg-navy text-white text-xs font-bold dark:bg-navy-light" title="${esc(userName)}">${esc(initials(userName))}</span>
         <button data-action="sign-out" class="${ICON_BTN}" aria-label="${t('Sign out')}" title="${t('Sign out')}">${ic('logout', 'w-4 h-4 rtl:-scale-x-100')}</button>
       </div>
@@ -791,7 +803,7 @@ function viewShell() {
       <div class="absolute inset-0 bg-slate-950/50" data-action="drawer-close"></div>
       <aside class="absolute inset-y-0 start-0 w-72 max-w-[85vw] flex flex-col bg-white dark:bg-slate-900 shadow-xl">
         <div class="h-16 px-4 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">${logo('text-xl')}<button class="${ICON_BTN}" data-action="drawer-close" aria-label="Close">${ic('x')}</button></div>
-        <div class="px-4 pt-4"><span class="w-full inline-flex items-center justify-center gap-2 h-9 rounded-full border border-brandteal/30 bg-brandteal/10 text-brandteal dark:text-teal-300 text-xs font-semibold">${esc(SESSION.name)} · ${roleLabel(SESSION.role)}</span></div>
+        <div class="px-4 pt-4"><span class="w-full inline-flex items-center justify-center gap-2 h-9 rounded-full border border-brandteal/30 bg-brandteal/10 text-brandteal dark:text-teal-300 text-xs font-semibold">${esc(SESSION.name)} · ${myRoleLabel()}</span></div>
         ${sidebarNav()}
       </aside>
     </div>` : ''}
@@ -915,7 +927,7 @@ function viewTeam() {
             <td class="${TD}"><span class="font-bold tabnum text-base">${fmtPct(c.total, 1)}</span></td>
             <td class="${TD}">${statusBadge(c.total)}</td>
             <td class="${TD}"><button data-action="inspect" data-id="${mem.id}" class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-navy dark:text-slate-200 hover:bg-navy hover:text-white hover:border-navy transition">${ic('eye', 'w-3.5 h-3.5')}${t('Inspect Sheet')}</button>
-              ${isLeader() ? `<button data-action="remove-member" data-id="${mem.id}" class="ms-1 inline-flex items-center justify-center h-8 w-8 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition" title="${t('Remove access')}" aria-label="${t('Remove access')}: ${esc(mem.name)}">${ic('trash', 'w-3.5 h-3.5')}</button>` : ''}</td>
+              ${isOwner() ? `<button data-action="remove-member" data-id="${mem.id}" class="ms-1 inline-flex items-center justify-center h-8 w-8 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition" title="${t('Remove access')}" aria-label="${t('Remove access')}: ${esc(mem.name)}">${ic('trash', 'w-3.5 h-3.5')}</button>` : ''}</td>
           </tr>`).join('') : `<tr><td colspan="15" class="px-3 py-10 text-center text-slate-500">${t('No entries for this month yet.')}</td></tr>`}
         </tbody>
       </table>
@@ -1306,8 +1318,8 @@ function approvalCell(log, r) {
   return badge('green', 'Approved');
 }
 function roleCell(mem) {
-  if (!isLeader() || mem.id === S.meId) return `<span class="text-xs font-semibold text-slate-600 dark:text-slate-300">${roleLabel(mem.role)}</span>`;
-  return `<select data-change="role" data-id="${mem.id}" aria-label="Role for ${esc(mem.name)}" class="h-8 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">${ROLES.map(([v, l]) => `<option value="${v}" ${mem.role === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+  if (!canManage(mem)) return `<span class="text-xs font-semibold text-slate-600 dark:text-slate-300">${mem.id === OWNER_UID ? 'Owner' : roleLabel(mem.role)}</span>`;
+  return `<select data-change="role" data-id="${mem.id}" aria-label="Role for ${esc(mem.name)}" class="h-8 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">${assignableRoles().map(([v, l]) => `<option value="${v}" ${mem.role === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
 }
 function viewApprovals() {
   const items = pendingAll().filter(({ r }) => !S.ui.apprWho || r.memberId === S.ui.apprWho);
@@ -1337,12 +1349,19 @@ function viewApprovals() {
 }
 function usersCard() {
   if (!isLeader()) return '';
-  const list = [...S.users].sort((a, b) => ROLES.findIndex(x => x[0] === b.role) - ROLES.findIndex(x => x[0] === a.role) || a.name.localeCompare(b.name));
+  const rank = (u) => u.id === OWNER_UID ? 9 : ROLES.findIndex(x => x[0] === u.role);
+  const list = [...S.users].sort((a, b) => (a.disabled - b.disabled) || rank(b) - rank(a) || a.name.localeCompare(b.name));
+  const sm = 'inline-flex items-center gap-1 h-8 px-2.5 rounded-lg border text-xs font-semibold transition';
+  const actions = (u) => !isOwner() || u.id === S.meId ? '' : `
+    <button data-action="toggle-disable" data-id="${u.id}" class="${sm} ${u.disabled ? 'border-emerald-200 text-emerald-700 hover:bg-emerald-50 dark:border-emerald-900 dark:text-emerald-300' : 'border-amber-200 text-amber-700 hover:bg-amber-50 dark:border-amber-900 dark:text-amber-300'}">${u.disabled ? 'Enable' : 'Disable'}</button>
+    <button data-action="remove-member" data-id="${u.id}" class="${sm} border-rose-200 text-rose-700 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-300" aria-label="Delete ${esc(u.name)}">${ic('trash', 'w-3.5 h-3.5')}Delete</button>`;
   return `<div class="${CARD} p-5 mt-6">
     <h2 class="font-semibold text-navy dark:text-white mb-1">Users & roles</h2>
-    <p class="text-xs text-slate-500 mb-4">Change anyone's role. Seniors and Team Leaders see the whole team and approve entries; only Team Leaders manage users and settings.</p>
+    <p class="text-xs text-slate-500 mb-4">${isOwner()
+      ? 'As the Owner you can change anyone\'s role, disable an account (they can no longer open the portal, and you can enable it again) or delete it.'
+      : 'You can move people between Claims Specialist and Senior. Only the Owner can manage Team Leaders, or disable and delete accounts.'}</p>
     <div class="overflow-x-auto"><table class="min-w-full text-sm"><tbody class="divide-y divide-slate-100 dark:divide-slate-800">
-      ${list.map(u => `<tr><td class="py-2 pe-4 font-medium whitespace-nowrap">${esc(u.name)}${u.id === S.meId ? ' <span class="text-xs text-slate-400">(you)</span>' : ''}</td><td class="py-2 pe-4 text-slate-500 whitespace-nowrap">${esc(u.email)}</td><td class="py-2">${roleCell(u)}</td></tr>`).join('')}
+      ${list.map(u => `<tr class="${u.disabled ? 'opacity-60' : ''}"><td class="py-2 pe-4 font-medium whitespace-nowrap">${esc(u.name)}${u.id === S.meId ? ' <span class="text-xs text-slate-400">(you)</span>' : ''}${u.disabled ? ' <span class="ms-1 inline-flex px-1.5 py-0.5 rounded text-[11px] font-semibold bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200">Disabled</span>' : ''}</td><td class="py-2 pe-4 text-slate-500 whitespace-nowrap">${esc(u.email)}</td><td class="py-2 pe-4">${roleCell(u)}</td><td class="py-2 text-end whitespace-nowrap">${actions(u)}</td></tr>`).join('')}
     </tbody></table></div></div>`;
 }
 
@@ -1483,12 +1502,30 @@ document.addEventListener('click', (e) => {
     }
     case 'gen-pass': { const p = $('#mpass'); if (p) { p.value = randomPassword(); p.focus(); p.select(); } break; }
     case 'remove-member': {
+      const id = el.dataset.id;
+      if (!isOwner() || id === S.meId || id === OWNER_UID) break;
       if (!armed(el)) break;
-      const idx = S.team.findIndex(m => m.id === el.dataset.id); if (idx < 0) break;
-      const [mem] = S.team.splice(idx, 1);
-      if (S.ui.activeMember === mem.id) S.ui.activeMember = S.team[0]?.id || null;
+      const mem = S.users.find(u => u.id === id) || S.team.find(u => u.id === id); if (!mem) break;
+      const prevUsers = S.users, prevTeam = S.team;
+      S.users = S.users.filter(u => u.id !== id); S.team = S.team.filter(u => u.id !== id);
+      if (S.ui.activeMember === id) S.ui.activeMember = S.team[0]?.id || null;
       save(); render();
-      persist(FB.removeMember(mem.id), () => S.team.splice(idx, 0, mem)).then(ok => ok && toast(`${t('Remove access')}: ${mem.name}`, 'success'));
+      persist(FB.removeMember(id), () => { S.users = prevUsers; S.team = prevTeam; }).then(ok => ok && toast(`Deleted: ${mem.name}`, 'success'));
+      break;
+    }
+    case 'toggle-disable': {
+      const id = el.dataset.id;
+      if (!isOwner() || id === S.meId || id === OWNER_UID) break;
+      const u = S.users.find(x => x.id === id); if (!u) break;
+      if (!u.disabled && !armed(el)) break;
+      const apply = (v) => {
+        u.disabled = v;
+        S.team = v ? S.team.filter(x => x.id !== id) : (S.team.some(x => x.id === id) ? S.team : [...S.team, { ...u }]);
+        if (!S.team.find(x => x.id === S.ui.activeMember)) S.ui.activeMember = S.team[0]?.id || null;
+      };
+      const to = !u.disabled;
+      apply(to); save(); render();
+      persist(FB.setDisabled(id, to), () => apply(!to)).then(ok => ok && toast(`${u.name}: ${to ? 'disabled' : 'enabled again'}`, 'success'));
       break;
     }
     case 'load-sample': {
@@ -1594,7 +1631,7 @@ document.addEventListener('submit', (e) => {
     FB.createMember({ email, password, name, market: fd.market, role: fd.role }).then(m => {
       const u = { id: m.id, name: m.name, market: m.market, email: m.email, role: m.role };
       S.users.push(u);
-      if (m.role !== 'leader') { S.team.push({ ...u }); if (!S.ui.activeMember) S.ui.activeMember = m.id; }
+      S.team.push({ ...u }); if (!S.ui.activeMember) S.ui.activeMember = m.id;
       save(); closeModal(); render();
       toast(`${t('Account created')}: ${email}. They will set their own password at first sign-in.`, 'success');
     }).catch(e => { btn.disabled = false; showErr(errText(e)); });
@@ -1629,16 +1666,10 @@ document.addEventListener('change', (e) => {
   if (ch === 'appr-who') { S.ui.apprWho = el.value; render(); return; }
   if (ch === 'role') {
     const id = el.dataset.id, role = el.value;
-    if (!isLeader() || id === S.meId) { render(); return; }
     const u = S.users.find(x => x.id === id); const tm = S.team.find(x => x.id === id);
+    if (!canManage(u || tm) || !assignableRoles().some(([v]) => v === role)) { render(); return; }
     const prev = (u || tm).role;
-    const apply = (rl) => {
-      if (u) u.role = rl;
-      const inTeam = S.team.find(x => x.id === id);
-      if (rl === 'leader' && inTeam) S.team = S.team.filter(x => x.id !== id);
-      else if (rl !== 'leader') { if (inTeam) inTeam.role = rl; else if (u) S.team.push({ ...u }); }
-      if (!S.team.find(x => x.id === S.ui.activeMember)) S.ui.activeMember = S.team[0]?.id || null;
-    };
+    const apply = (rl) => { if (u) u.role = rl; if (tm) tm.role = rl; };
     apply(role); save(); render();
     persist(FB.setRole(id, role), () => apply(prev)).then(ok => ok && toast(`${(u || tm).name} is now ${roleLabel(role)}`, 'success'));
     return;
@@ -1697,8 +1728,10 @@ async function startSession(user, fresh) {
   CURRENT_USER = user; PHASE = 'loading'; render();
   try {
     const prof = await FB.profile(user.uid);
-    if (!prof) { PHASE = (await FB.adminExists()) ? 'noaccess' : 'claim'; render(); return; }
-    SESSION = { uid: user.uid, email: user.email, name: prof.name || user.email, role: ROLES.some(x => x[0] === prof.role) ? prof.role : 'specialist' };
+    OWNER_UID = await FB.ownerUid();
+    if (!prof) { PHASE = OWNER_UID ? 'noaccess' : 'claim'; render(); return; }
+    if (prof.disabled) { PHASE = 'disabled'; render(); return; }
+    SESSION = { uid: user.uid, email: user.email, name: prof.name || user.email, role: ROLES.some(x => x[0] === prof.role) ? prof.role : 'specialist', owner: user.uid === OWNER_UID };
     if (prof.mustChangePassword) { PHASE = 'setpw'; render(); return; }
     await reloadData(prof);
     if (fresh) S.ui.tab = isReviewer() ? 'team' : 'dashboard';
