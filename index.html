@@ -4421,14 +4421,14 @@ async function loadDaySheet(file) {
   DAY_SHEET = parsed;
   renderKeepForm();
   if (parsed.dates[0]) { const d = $('#f-date'); if (d) d.value = parsed.dates[0]; }
-  const c = $('#f-cases'); if (c) c.value = parsed.approved;
-  toast(`${parsed.approved} approved cases · ${fmtAED(parsed.savingsAED)} savings found in ${file.name}`, 'success');
+  const c = $('#f-cases'); if (c) c.value = parsed.total;
+  toast(`${parsed.total} cases (${decisionText(parsed.decisions)}) · ${fmtAED(parsed.savingsAED)} savings found in ${file.name}`, 'success');
 }
 function daySheetBox() {
   if (!DAY_SHEET) return `<div class="mt-3 flex flex-wrap items-center gap-3">
       <label class="${BTN_O} cursor-pointer">${ic('download', 'w-4 h-4 rotate-180')}Upload daily productivity sheet (Excel)
         <input id="claims-file" type="file" accept=".xlsx,.xls,.csv" class="sr-only" data-change="claims-file"></label>
-      <span class="text-xs text-slate-500 dark:text-slate-400"><b class="text-rose-600 dark:text-rose-400">Required</b> for Work and Half Day. The portal counts the Approved cases, adds the sheet's savings and SMO cases (rows with "SMO" in Comments) and keeps the sheet with this day.</span>
+      <span class="text-xs text-slate-500 dark:text-slate-400"><b class="text-rose-600 dark:text-rose-400">Required</b> for Work and Half Day. The portal counts every case (Approved, Pended and Denied), adds the sheet's savings and SMO cases (rows with "SMO" in Comments) and keeps the sheet with this day.</span>
     </div>`;
   const f = DAY_SHEET;
   const me = S.users.find(u => u.id === activeId()) || memberById(activeId());
@@ -4437,8 +4437,8 @@ function daySheetBox() {
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
         <span class="font-semibold text-navy dark:text-white inline-flex items-center gap-1.5">${ic('check', 'w-4 h-4 text-brandteal')}${esc(f.name)}</span>
         ${f.dates[0] ? `<span class="text-xs text-slate-500">Date in sheet: <b class="text-slate-700 dark:text-slate-200">${fmtDate(f.dates[0])} ${f.dates[0].slice(0, 4)}</b></span>` : ''}
-        <span id="sheet-approved" class="font-bold text-brandteal dark:text-teal-300">${f.approved} approved</span>
-        <span class="text-xs text-slate-500">${Object.entries(f.decisions).map(([k, n]) => `${esc(k)} ${n}`).join(' · ')} · ${f.total} rows</span>
+        <span id="sheet-approved" class="font-bold text-brandteal dark:text-teal-300">${f.total} cases</span>
+        <span class="text-xs text-slate-600 dark:text-slate-300">${decisionText(f.decisions)}</span>
         <span id="sheet-savings" class="font-bold text-emerald-700 dark:text-emerald-300">${fmtAED(f.savingsAED)} savings</span>
         <span class="text-xs text-slate-500">${f.savings.length} case${f.savings.length === 1 ? '' : 's'} with savings</span>
         <span id="sheet-smo" class="font-bold text-navy dark:text-white">${f.smo.length} SMO</span>
@@ -4451,8 +4451,10 @@ function daySheetBox() {
       ${f.total > MAX_SHEET_ROWS ? `<p class="mt-2 text-xs text-amber-700 dark:text-amber-300">Only the first ${MAX_SHEET_ROWS} rows are kept with the day.</p>` : ''}
     </div>`;
 }
+// "Approved 36 · Pended 9 · Denied 10" from a { decision: count } map.
+const decisionText = (m) => Object.entries(m || {}).sort((a, b) => b[1] - a[1]).map(([k, n]) => `${esc(k)} ${n}`).join(' · ');
 const needsFile = (dayType) => dayType === 'Work' || dayType === 'Half Day';
-// "Cases Done" cell: the entered number, plus the approved count from the day's sheet.
+// "Cases Done" cell: the entered number, plus the number of cases in the day's sheet (every decision counts).
 function fileCheck(r) {
   if (r.fileClaims == null) return approvalOf(r) === 'pending' && needsFile(r.dayType)
     ? ' <span class="ms-1 inline-flex px-1.5 py-0.5 rounded text-[11px] font-semibold bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300">No file</span>' : '';
@@ -4484,7 +4486,7 @@ async function openDaySheet(r) {
   OPEN_SHEET = { r, sh };
   $('#modal').innerHTML = shell(`
       <p class="text-sm text-slate-600 dark:text-slate-300">${esc(sh.fileName || '')}</p>
-      <div class="mt-3 flex flex-wrap items-center gap-2">${badge('none', `Entered: ${r.cases}`)}${badge(+r.fileClaims === +r.cases ? 'green' : 'red', `Approved in sheet: ${r.fileClaims}`)}
+      <div class="mt-3 flex flex-wrap items-center gap-2">${badge('none', `Entered: ${r.cases}`)}${badge(+r.fileClaims === +r.cases ? 'green' : 'red', `Cases in sheet: ${r.fileClaims}`)}
         ${Object.entries(r.fileDecisions || {}).map(([k, n]) => badge('none', `${esc(k)}: ${n}`)).join('')}
         ${r.fileSmo ? badge('none', `SMO: ${r.fileSmo}`) : ''}
         ${r.fileSavingsAED ? badge('green', `Savings ${fmtAED(r.fileSavingsAED)}${sav.length ? ` (${sav.length} cases)` : ''}`) : ''}
@@ -4513,7 +4515,7 @@ const LOGS = {
       { h: 'Day Type', r: r => `<span class="inline-flex px-2 py-0.5 rounded-md text-xs font-medium ${r.dayType === 'Work' ? 'bg-navy/5 text-navy dark:bg-white/5 dark:text-slate-200' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}">${t(r.dayType)}</span>` },
       { h: 'Planned in advance?', r: r => isUnplanned(r) ? badge('amber', `${t('No')} · ${t('Unplanned')} −${fmtPct(S.settings.unplannedPenalty)}`) : `<span class="text-slate-500">${t(r.planned)}</span>` },
       { h: 'Target Cases', r: r => `<span class="tabnum text-slate-500">${fmtNum(S.settings.dailyProductivityTarget * dayFactor(r.dayType))}</span>` },
-      { h: 'Cases Done', r: r => `<span class="tabnum font-semibold">${r.cases}</span>${fileCheck(r)}` },
+      { h: 'Cases Done', r: r => `<span class="tabnum font-semibold">${r.cases}</span>${fileCheck(r)}${r.fileDecisions ? `<div class="mt-0.5 text-[11px] text-slate-500 whitespace-nowrap">${decisionText(r.fileDecisions)}</div>` : ''}` },
       { h: 'Achievement %', r: r => { const tg = S.settings.dailyProductivityTarget * dayFactor(r.dayType); return tg ? `<span class="tabnum font-semibold ${STATUS[statusOf(r.cases / tg)].text}">${fmtPct(r.cases / tg)}</span>` : '<span class="text-slate-300">—</span>'; } },
       { h: 'Notes', r: r => `<span class="text-slate-500">${esc(r.notes)}</span>` },
     ],
@@ -4696,7 +4698,7 @@ const canDelete = (r) => !r.source && (isReviewer() || (isMine(r) && approvalOf(
 const pendingAll = () => { const out = []; Object.entries(S.logs).forEach(([log, arr]) => arr.forEach(r => { if (approvalOf(r) === 'pending' && !r.source) out.push({ log, r }); })); return out.sort((a, b) => a.r.date.localeCompare(b.r.date)); };
 function describe(log, r) {
   switch (log) {
-    case 'productivity': return `${r.dayType} · ${r.cases} cases${fileCheck(r)}${r.fileSmo ? ` · ${r.fileSmo} SMO` : ''}${r.fileSavingsAED ? ` · savings ${fmtAED(r.fileSavingsAED)}` : ''} · planned: ${r.planned}`;
+    case 'productivity': return `${r.dayType} · ${r.cases} cases${fileCheck(r)}${r.fileDecisions ? ` (${decisionText(r.fileDecisions)})` : ''}${r.fileSmo ? ` · ${r.fileSmo} SMO` : ''}${r.fileSavingsAED ? ` · savings ${fmtAED(r.fileSavingsAED)}` : ''} · planned: ${r.planned}`;
     case 'savings': return `${esc(r.claimId)} · ${fxOf(r.country).currency} ${nf1.format(r.amount)} (AED ${nf0.format(toAED(r))}) · ${esc(r.country || 'UAE')}`;
     case 'smo': return `${esc(r.claimId)} · ${esc(r.specialty)} · ${r.outcome}`;
     case 'quality': return `${esc(r.claimId)} · ${r.type} · QA ${r.score}% · ${r.status}`;
@@ -5072,7 +5074,8 @@ document.addEventListener('submit', (e) => {
     if (sheet) {
       if (sheet.dates[0]) row.date = sheet.dates[0];
       row.fileName = sheet.name.slice(0, 200);
-      row.fileClaims = sheet.approved;
+      row.fileClaims = sheet.total;
+      row.fileApproved = sheet.approved;
       row.fileTotal = sheet.total;
       row.fileDecisions = sheet.decisions;
       row.fileSavingsAED = Math.round(sheet.savingsAED * 100) / 100;
