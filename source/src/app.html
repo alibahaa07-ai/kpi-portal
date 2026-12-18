@@ -1152,7 +1152,7 @@ function claimsFileBox() {
   if (!CLAIMS_FILE) return `<div class="mt-3 flex flex-wrap items-center gap-3">
       <label class="${BTN_O} cursor-pointer">${ic('download', 'w-4 h-4 rotate-180')}Upload claims file (Excel / CSV)
         <input id="claims-file" type="file" accept=".xlsx,.xls,.csv" class="sr-only" data-change="claims-file"></label>
-      <span class="text-xs text-slate-500 dark:text-slate-400">Optional. The portal counts the claims in your file and shows the count to your Senior next to the number you enter.</span>
+      <span class="text-xs text-slate-500 dark:text-slate-400"><b class="text-rose-600 dark:text-rose-400">Required</b> for Work and Half Day entries. The portal counts the claims in your file and shows the count to your Senior next to the number you enter.</span>
     </div>`;
   const f = CLAIMS_FILE; const c = claimsOf(f);
   const head = f.rows[f.header] || [];
@@ -1169,8 +1169,10 @@ function claimsFileBox() {
     </div>`;
 }
 // "Cases Done" cell: the entered number, plus what the attached file showed.
+const needsFile = (dayType) => dayType === 'Work' || dayType === 'Half Day';
 function fileCheck(r) {
-  if (r.fileClaims == null) return '';
+  if (r.fileClaims == null) return approvalOf(r) === 'pending' && needsFile(r.dayType)
+    ? ' <span class="ms-1 inline-flex px-1.5 py-0.5 rounded text-[11px] font-semibold bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300">No file</span>' : '';
   const same = +r.fileClaims === +r.cases;
   return ` <button type="button" data-action="view-claims" data-id="${r.id}" title="${esc(r.fileName || '')}" class="ms-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-semibold ${same ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300' : 'bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300'}">File: ${r.fileClaims}${same ? ' ✓' : ' ≠'}</button>`;
 }
@@ -1744,6 +1746,10 @@ document.addEventListener('submit', (e) => {
       row[f.name] = v;
     }
     if (log === 'productivity' && row.dayType !== 'Half Day' && row.dayType !== 'Unpaid Leave') row.planned = row.planned || 'Yes';
+    if (log === 'productivity' && needsFile(row.dayType) && !CLAIMS_FILE) {
+      toast('Upload the day\'s claims file first. It is required for Work and Half Day entries.', 'error');
+      $('#claims-file')?.closest('label')?.focus(); return;
+    }
     const attached = log === 'productivity' && CLAIMS_FILE;
     if (attached) {
       const c = claimsOf(CLAIMS_FILE);
