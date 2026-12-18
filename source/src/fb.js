@@ -4,6 +4,7 @@ import {
   getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, setPersistence,
   browserLocalPersistence, browserSessionPersistence, sendPasswordResetEmail,
   createUserWithEmailAndPassword, connectAuthEmulator,
+  updatePassword, reauthenticateWithCredential, EmailAuthProvider,
 } from 'firebase/auth';
 import {
   getFirestore, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc,
@@ -49,19 +50,27 @@ const FB = {
     return (await getDocs(q)).docs.map(d => ({ id: d.id, ...d.data() }));
   },
 
-  // Team leader: profiles + the given year's entries. Specialist: own profile + all own entries.
+  // Team leader / senior: every profile, the given year's entries, and pending entries of any year.
+  // Specialist: own profile and all own entries.
   async loadAll(profile, year) {
-    const leader = profile.role === 'leader';
-    let team;
-    if (leader) {
-      const us = await getDocs(collection(db, 'users'));
-      team = us.docs.map(d => ({ id: d.id, ...d.data() })).filter(u => u.role === 'specialist');
-    } else team = [profile];
-    const entries = leader
-      ? await FB.loadYear(year)
-      : (await getDocs(query(collection(db, 'entries'), where('uid', '==', profile.id)))).docs.map(d => ({ id: d.id, ...d.data() }));
+    const reviewer = profile.role === 'leader' || profile.role === 'senior';
+    let users;
+    if (reviewer) users = (await getDocs(collection(db, 'users'))).docs.map(d => ({ id: d.id, ...d.data() }));
+    else users = [profile];
+    const team = users.filter(u => u.role === 'specialist' || u.role === 'senior');
+    let entries;
+    if (reviewer) {
+      const [ofYear, pending] = await Promise.all([
+        FB.loadYear(year),
+        getDocs(query(collection(db, 'entries'), where('approval', '==', 'pending'))).then(q => q.docs.map(d => ({ id: d.id, ...d.data() }))),
+      ]);
+      const seen = new Set(ofYear.map(e => e.id));
+      entries = ofYear.concat(pending.filter(e => !seen.has(e.id)));
+    } else {
+      entries = (await getDocs(query(collection(db, 'entries'), where('uid', '==', profile.id)))).docs.map(d => ({ id: d.id, ...d.data() }));
+    }
     const st = await getDoc(doc(db, 'settings', 'global'));
-    return { team, entries, settings: st.exists() ? st.data() : null };
+    return { users, team, entries, settings: st.exists() ? st.data() : null };
   },
 
   async addEntry(data) { return (await addDoc(collection(db, 'entries'), data)).id; },
@@ -79,12 +88,27 @@ const FB = {
       const cred = await createUserWithEmailAndPassword(a2, email, password);
       const uid = cred.user.uid;
       await signOut(a2);
-      const data = { name, email, market, role };
+      const data = { name, email, market, role, mustChangePassword: true };
       await setDoc(doc(db, 'users', uid), data);
       return { id: uid, ...data };
     } finally { await deleteApp(sec); }
   },
   removeMember(uid) { return deleteDoc(doc(db, 'users', uid)); },
+  setRole(uid, role) { return updateDoc(doc(db, 'users', uid), { role }); },
+  async updateMany(ids, patch) {
+    for (let i = 0; i < ids.length; i += 400) {
+      const b = writeBatch(db);
+      ids.slice(i, i + 400).forEach(id => b.update(doc(db, 'entries', id), patch));
+      await b.commit();
+    }
+  },
+  // First login: confirm the temporary password, set a new one, clear the flag.
+  async changePassword(current, next) {
+    const user = auth.currentUser;
+    await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, current));
+    await updatePassword(user, next);
+    await updateDoc(doc(db, 'users', user.uid), { mustChangePassword: false });
+  },
 
   async importEntries(rows, onProgress) {
     const ids = [];

@@ -4,7 +4,10 @@ service cloud.firestore {
     function signedIn() { return request.auth != null; }
     function userDoc() { return /databases/$(database)/documents/users/$(request.auth.uid); }
     function isMember() { return signedIn() && exists(userDoc()); }
-    function isLeader() { return isMember() && get(userDoc()).data.role == 'leader'; }
+    function role() { return get(userDoc()).data.role; }
+    function isLeader() { return isMember() && role() == 'leader'; }
+    // Team leaders and seniors review (approve or reject) specialists' entries.
+    function isReviewer() { return isMember() && (role() == 'leader' || role() == 'senior'); }
 
     // Marks that the first team leader (admin) has been set up. Can be created once, never changed.
     match /config/admin {
@@ -13,15 +16,20 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // Profiles: everyone reads their own; team leaders read and manage all.
+    // Profiles: everyone reads their own; reviewers read all; only team leaders create, change roles or remove.
+    // A user may only clear their own "must change password" flag.
     match /users/{uid} {
-      allow read: if signedIn() && (request.auth.uid == uid || isLeader());
+      allow read: if signedIn() && (request.auth.uid == uid || isReviewer());
       allow create: if isLeader()
         || (signedIn() && request.auth.uid == uid
             && request.resource.data.role == 'leader'
             && !exists(/databases/$(database)/documents/config/admin)
             && getAfter(/databases/$(database)/documents/config/admin).data.uid == request.auth.uid);
-      allow update, delete: if isLeader();
+      allow update: if isLeader()
+        || (signedIn() && request.auth.uid == uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mustChangePassword'])
+            && request.resource.data.mustChangePassword == false);
+      allow delete: if isLeader();
     }
 
     match /settings/{id} {
@@ -29,13 +37,21 @@ service cloud.firestore {
       allow write: if isLeader();
     }
 
-    // Log entries: a specialist only ever touches rows carrying their own uid.
+    // Log entries. approval: 'pending' | 'approved' | 'rejected' (missing = approved, for older rows).
+    // A specialist only adds their own rows as pending, may change them only while pending,
+    // and may delete them unless approved. Reviewers can do anything.
     match /entries/{id} {
-      allow read: if isLeader() || (isMember() && resource.data.uid == request.auth.uid);
-      allow create: if isLeader() || (isMember() && request.resource.data.uid == request.auth.uid);
-      allow update: if isLeader()
-        || (isMember() && resource.data.uid == request.auth.uid && request.resource.data.uid == request.auth.uid);
-      allow delete: if isLeader() || (isMember() && resource.data.uid == request.auth.uid);
+      allow read: if isReviewer() || (isMember() && resource.data.uid == request.auth.uid);
+      allow create: if isReviewer()
+        || (isMember() && request.resource.data.uid == request.auth.uid && request.resource.data.approval == 'pending');
+      allow update: if isReviewer()
+        || (isMember() && resource.data.uid == request.auth.uid
+            && resource.data.get('approval', 'approved') == 'pending'
+            && request.resource.data.uid == request.auth.uid
+            && request.resource.data.approval == 'pending');
+      allow delete: if isReviewer()
+        || (isMember() && resource.data.uid == request.auth.uid
+            && resource.data.get('approval', 'approved') != 'approved');
     }
   }
 }

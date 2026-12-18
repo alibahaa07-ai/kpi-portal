@@ -326,7 +326,7 @@ function defaultUi() {
     year: now.getFullYear(), month: now.getMonth(), day: now.getDate(), mode: 'month', tab: 'team', activeMember: null, market: 'all', status: 'all', drawer: false, lastEmail: '' };
 }
 function loadUi() { try { return JSON.parse(localStorage.getItem(UI_KEY) || 'null') || {}; } catch (e) { return {}; } }
-let S = { settings: clone(DEFAULT_SETTINGS), team: [], logs: emptyLogs(), ui: { ...defaultUi(), ...loadUi(), drawer: false, lang: 'en' }, meId: null };
+let S = { settings: clone(DEFAULT_SETTINGS), team: [], users: [], logs: emptyLogs(), ui: { ...defaultUi(), ...loadUi(), drawer: false, lang: 'en' }, meId: null };
 let SESSION = null;       // { uid, name, email, role }
 let PHASE = 'loading';    // loading | noconfig | signin | claim | noaccess | error | app
 let PHASE_MSG = '';
@@ -377,13 +377,14 @@ function setPeriod(y, m, d, mode) {
 async function reloadData(profile) {
   const d = await FB.loadAll(profile, S.ui.year);
   LOADED = profile.role === 'leader' ? new Set([S.ui.year]) : 'all';
-  S.team = d.team.map(u => ({ id: u.id, name: u.name || u.email, market: u.market || 'UAE', email: u.email || '' }));
+  S.team = d.team.map(u => ({ id: u.id, name: u.name || u.email, market: u.market || 'UAE', email: u.email || '', role: u.role }));
+  S.users = d.users.map(u => ({ id: u.id, name: u.name || u.email, market: u.market || 'UAE', email: u.email || '', role: u.role }));
   S.settings = d.settings ? { ...clone(DEFAULT_SETTINGS), ...d.settings } : clone(DEFAULT_SETTINGS);
   S.logs = emptyLogs();
   mergeEntries(d.entries);
   S.meId = profile.id;
-  if (isLeader() && !S.team.find(m => m.id === S.ui.activeMember)) S.ui.activeMember = S.team[0]?.id || null;
-  if (!isLeader() && S.ui.tab === 'team') S.ui.tab = 'dashboard';
+  if (isReviewer() && !S.team.find(m => m.id === S.ui.activeMember)) S.ui.activeMember = (S.team.find(m => m.id === S.meId) || S.team[0])?.id || null;
+  if (!isReviewer() && ['team', 'approvals'].includes(S.ui.tab)) S.ui.tab = 'dashboard';
   _asOf = null;
 }
 
@@ -404,7 +405,8 @@ const inMonth = (r, m, d = null) => +r.date.slice(0, 4) === S.ui.year && +r.date
 // Working days (Sun–Thu) in a month; daily targets are the monthly target divided by this.
 const workdays = (y, m) => { let n = 0; const last = new Date(y, m + 1, 0).getDate(); for (let d = 1; d <= last; d++) { const w = new Date(y, m, d).getDay(); if (w !== 5 && w !== 6) n++; } return n || 1; };
 const periodLabel = () => S.ui.mode === 'day' ? `${pad(S.ui.day)} ${monthName(S.ui.month)} ${S.ui.year}` : `${monthName(S.ui.month)} ${S.ui.year}`;
-const rowsFor = (log, mid, m, d = null) => S.logs[log].filter(r => r.memberId === mid && inMonth(r, m, d));
+const rowsFor = (log, mid, m, d = null) => S.logs[log].filter(r => r.memberId === mid && inMonth(r, m, d) && counts(r));
+const rowsAll = (log, mid, m, d = null) => S.logs[log].filter(r => r.memberId === mid && inMonth(r, m, d));
 const dayFactor = (type) => type === 'Work' ? 1 : type === 'Half Day' ? S.settings.halfDayFactor : 0;
 const fxOf = (country) => S.settings.fxRates[country] || S.settings.fxRates['UAE'];
 const toAED = (r) => (+r.amount || 0) * (r.country ? fxOf(r.country).rate : 1);
@@ -574,7 +576,7 @@ function openAddMember() {
           <p class="mt-1 text-xs text-slate-500">${t('At least 6 characters. Give it to the person with their email.')}</p></div>
         <div class="grid grid-cols-2 gap-3">
           <div><label class="${LABEL}" for="mmarket">${t('Market')}</label><select id="mmarket" name="market" class="${INPUT}">${MARKETS.map(m => `<option value="${m}">${m}</option>`).join('')}</select></div>
-          <div><label class="${LABEL}" for="mrole">${t('Role')}</label><select id="mrole" name="role" class="${INPUT}"><option value="specialist">${t('Claims Specialist')}</option><option value="leader">${t('Team Leader')}</option></select></div>
+          <div><label class="${LABEL}" for="mrole">${t('Role')}</label><select id="mrole" name="role" class="${INPUT}">${ROLES.map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
         </div>
         <p id="member-err" role="alert" class="hidden text-sm text-rose-600 dark:text-rose-400"></p>
       </div>
@@ -672,6 +674,15 @@ function viewStatus() {
        <p class="mt-2 font-semibold">${esc(CURRENT_USER?.email || '')}</p>
        <div class="mt-4 text-start"><label class="${LABEL}" for="claim-name">${t('Your name')}</label><input id="claim-name" class="${INPUT}" placeholder="Layla Haddad"></div>`,
       `<button data-action="claim-admin" class="${BTN_P}">${t('Set me up as team leader')}</button>${signOutBtn}`);
+    case 'setpw': return box(iconWrap('key', 'bg-brandteal/10 text-brandteal'), 'Set your password',
+      `<p>Welcome${SESSION ? ', ' + esc(SESSION.name) : ''}. Replace the temporary password your team leader gave you with your own.</p>
+       <form data-form="setpw" class="mt-5 space-y-4 text-start" novalidate>
+         <div><label class="${LABEL}" for="pw-current">Temporary password</label><input id="pw-current" name="current" type="password" autocomplete="current-password" class="${INPUT}"></div>
+         <div><label class="${LABEL}" for="pw-new">New password</label><input id="pw-new" name="next" type="password" autocomplete="new-password" class="${INPUT}"><p class="mt-1 text-xs text-slate-500">At least 8 characters.</p></div>
+         <div><label class="${LABEL}" for="pw-confirm">Confirm new password</label><input id="pw-confirm" name="confirm" type="password" autocomplete="new-password" class="${INPUT}"></div>
+         <p id="pw-err" role="alert" class="hidden p-3 rounded-lg bg-rose-50 border border-rose-200 text-sm text-rose-700 dark:bg-rose-950/40 dark:border-rose-900 dark:text-rose-300"></p>
+         <button id="pw-btn" class="${BTN_P} w-full disabled:opacity-60">Save password and continue</button>
+       </form>`, signOutBtn);
     case 'noaccess': return box(iconWrap('lock', 'bg-rose-100 text-rose-700'), t('No access yet'),
       `<p>${t('Your login works, but your team leader has not given this account access to the portal yet.')}</p><p class="mt-2 font-semibold">${esc(CURRENT_USER?.email || '')}</p>`, signOutBtn);
     default: return box(iconWrap('alert', 'bg-rose-100 text-rose-700'), t('Something went wrong'), `<p>${esc(PHASE_MSG)}</p>`,
@@ -683,12 +694,20 @@ function viewStatus() {
    APP SHELL
    ============================================================ */
 const isLeader = () => SESSION?.role === 'leader';
-const activeId = () => isLeader() ? (S.team.find(m => m.id === S.ui.activeMember) ? S.ui.activeMember : S.team[0]?.id) : S.meId;
+// Team leaders and seniors see the whole team and approve specialists' entries.
+const isReviewer = () => SESSION?.role === 'leader' || SESSION?.role === 'senior';
+const ROLES = [['specialist', 'Claims Specialist'], ['senior', 'Senior'], ['leader', 'Team Leader']];
+const roleLabel = (r) => (ROLES.find(x => x[0] === r) || ROLES[0])[1];
+// Approval of a log row. Rows saved before approvals existed have no field and count as approved.
+const approvalOf = (r) => r.approval || 'approved';
+const counts = (r) => approvalOf(r) === 'approved';
+const activeId = () => isReviewer() ? (S.team.find(m => m.id === S.ui.activeMember) ? S.ui.activeMember : S.team[0]?.id) : S.meId;
 const memberById = (id) => S.team.find(m => m.id === id);
 
 const NAV = [
   { group: 'Performance & Summary', items: [
-    { id: 'team', label: 'Team Leader Sheet', icon: 'users', leaderOnly: true },
+    { id: 'team', label: 'Team Leader Sheet', icon: 'users', reviewerOnly: true },
+    { id: 'approvals', label: 'Approvals', icon: 'check', reviewerOnly: true },
     { id: 'dashboard', label: 'Dashboard', icon: 'grid' },
     { id: 'monthly', label: 'Monthly Overview', icon: 'calendar' },
   ] },
@@ -712,10 +731,11 @@ function sidebarNav() {
       <div>
         <p class="px-3 mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">${t(g.group)}</p>
         <ul class="space-y-0.5">
-          ${g.items.filter(i => !i.leaderOnly || isLeader()).map(i => {
+          ${g.items.filter(i => !i.reviewerOnly || isReviewer()).map(i => {
             const active = S.ui.tab === i.id;
             let b = '';
             if (i.id === 'team') b = `<span class="ms-auto text-[11px] font-semibold px-1.5 py-0.5 rounded-md ${active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}">${S.team.length}</span>`;
+            if (i.id === 'approvals') { const n = pendingAll().length; b = n ? `<span class="ms-auto text-[11px] font-semibold px-1.5 py-0.5 rounded-md ${active ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'}">${n}</span>` : ''; }
             if (i.id === 'dashboard') b = `<span class="ms-auto text-[11px] font-semibold px-1.5 py-0.5 rounded-md ${STATUS[statusOf(score)].badge}">${fmtPct(score)}</span>`;
             return `<li><button data-action="nav" data-tab="${i.id}" class="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${active ? 'bg-navy text-white shadow-sm dark:bg-navy-light' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'}" ${active ? 'aria-current="page"' : ''}>
               <span class="${active ? 'text-white' : 'text-brandteal'}">${ic(i.icon)}</span><span class="truncate text-start">${t(i.label)}</span>${b}</button></li>`;
@@ -758,7 +778,7 @@ function viewShell() {
       <div class="ms-auto flex items-center gap-1.5 sm:gap-2">
         ${periodPicker()}
         <button data-action="toggle-theme" class="${ICON_BTN}" aria-label="${t(dark ? 'Light mode' : 'Dark mode')}">${ic(dark ? 'sun' : 'moon')}</button>
-        <span class="hidden md:inline-flex items-center gap-2 h-9 px-3 rounded-full border border-brandteal/30 bg-brandteal/10 text-brandteal dark:text-teal-300 text-xs font-semibold">${ic(isLeader() ? 'users' : 'shield', 'w-3.5 h-3.5')}${t(isLeader() ? 'Team Leader' : 'Claims Specialist')}</span>
+        <span class="hidden md:inline-flex items-center gap-2 h-9 px-3 rounded-full border border-brandteal/30 bg-brandteal/10 text-brandteal dark:text-teal-300 text-xs font-semibold">${ic(isReviewer() ? 'users' : 'shield', 'w-3.5 h-3.5')}${roleLabel(SESSION.role)}</span>
         <span class="hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-full bg-navy text-white text-xs font-bold dark:bg-navy-light" title="${esc(userName)}">${esc(initials(userName))}</span>
         <button data-action="sign-out" class="${ICON_BTN}" aria-label="${t('Sign out')}" title="${t('Sign out')}">${ic('logout', 'w-4 h-4 rtl:-scale-x-100')}</button>
       </div>
@@ -771,7 +791,7 @@ function viewShell() {
       <div class="absolute inset-0 bg-slate-950/50" data-action="drawer-close"></div>
       <aside class="absolute inset-y-0 start-0 w-72 max-w-[85vw] flex flex-col bg-white dark:bg-slate-900 shadow-xl">
         <div class="h-16 px-4 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">${logo('text-xl')}<button class="${ICON_BTN}" data-action="drawer-close" aria-label="Close">${ic('x')}</button></div>
-        <div class="px-4 pt-4"><span class="w-full inline-flex items-center justify-center gap-2 h-9 rounded-full border border-brandteal/30 bg-brandteal/10 text-brandteal dark:text-teal-300 text-xs font-semibold">${esc(SESSION.name)} · ${t(isLeader() ? 'Team Leader' : 'Claims Specialist')}</span></div>
+        <div class="px-4 pt-4"><span class="w-full inline-flex items-center justify-center gap-2 h-9 rounded-full border border-brandteal/30 bg-brandteal/10 text-brandteal dark:text-teal-300 text-xs font-semibold">${esc(SESSION.name)} · ${roleLabel(SESSION.role)}</span></div>
         ${sidebarNav()}
       </aside>
     </div>` : ''}
@@ -780,12 +800,13 @@ function viewShell() {
 }
 
 function viewTab() {
-  if (isLeader() && !S.team.length && !['team', 'settings'].includes(S.ui.tab)) {
+  if (isReviewer() && !S.team.length && !['team', 'settings', 'approvals'].includes(S.ui.tab)) {
     return `<div class="${CARD} p-10 text-center max-w-lg mx-auto mt-10"><span class="mx-auto w-12 h-12 rounded-full bg-brandteal/10 text-brandteal flex items-center justify-center">${ic('users', 'w-6 h-6')}</span>
-      <p class="mt-4 font-semibold">${t('Add your first team member to start.')}</p><button data-action="add-member" class="${BTN_T} mt-4">${t('+ Add Team Member')}</button></div>`;
+      <p class="mt-4 font-semibold">${t('Add your first team member to start.')}</p>${isLeader() ? `<button data-action="add-member" class="${BTN_T} mt-4">${t('+ Add Team Member')}</button>` : ''}</div>`;
   }
   switch (S.ui.tab) {
-    case 'team': return isLeader() ? viewTeam() : viewDashboard();
+    case 'team': return isReviewer() ? viewTeam() : viewDashboard();
+    case 'approvals': return isReviewer() ? viewApprovals() : viewDashboard();
     case 'dashboard': return viewDashboard();
     case 'monthly': return viewMonthly();
     case 'settings': return viewSettings();
@@ -801,7 +822,7 @@ function pageHeader(title, subtitle, right = '') {
 const monthPill = () => `<span class="inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-navy/5 dark:bg-white/5 border border-navy/10 dark:border-white/10 text-sm font-semibold text-navy dark:text-slate-200">${ic('calendar', 'w-3.5 h-3.5')}${periodLabel()}</span>`;
 function memberPicker() {
   const id = activeId(); const mem = memberById(id);
-  if (!isLeader()) return `<span class="inline-flex items-center gap-2 h-9 px-3 rounded-full bg-brandteal/10 text-brandteal dark:text-teal-300 text-sm font-semibold">${ic('users', 'w-3.5 h-3.5')}${t('My Scorecard')} · ${esc(mem?.name || '')}</span>`;
+  if (!isReviewer()) return `<span class="inline-flex items-center gap-2 h-9 px-3 rounded-full bg-brandteal/10 text-brandteal dark:text-teal-300 text-sm font-semibold">${ic('users', 'w-3.5 h-3.5')}${t('My Scorecard')} · ${esc(mem?.name || '')}</span>`;
   return `<label class="inline-flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">${t('Viewing')}
     <select data-change="member" class="${SELECT_SM} font-semibold">${S.team.map(m => `<option value="${m.id}" ${m.id === id ? 'selected' : ''}>${esc(m.name)} · ${esc(m.market)}</option>`).join('')}</select></label>`;
 }
@@ -841,7 +862,7 @@ function viewTeam() {
   const filters = `${monthPill()}
     <select data-change="market" class="${SELECT_SM}" aria-label="${t('Market')}"><option value="all">${t('All Markets')}</option>${MARKETS.map(x => `<option value="${x}" ${S.ui.market === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
     <select data-change="status" class="${SELECT_SM}" aria-label="${t('Status')}">${[['all', 'All'], ['green', 'On track'], ['amber', 'Watch'], ['red', 'Behind']].map(([v, l]) => `<option value="${v}" ${S.ui.status === v ? 'selected' : ''}>${t('Status')}: ${t(l)}</option>`).join('')}</select>
-    <button data-action="add-member" class="${BTN_T}">${t('+ Add Team Member')}</button>`;
+    ${isLeader() ? `<button data-action="add-member" class="${BTN_T}">${t('+ Add Team Member')}</button>` : ''}`;
 
   // Alerts
   const alerts = [];
@@ -873,7 +894,7 @@ function viewTeam() {
       <table class="min-w-full text-sm">
         <thead class="${THEAD}"><tr>
           <th class="${TH} sticky start-0 z-10 bg-navy dark:bg-slate-800">${t('Specialist')}</th>
-          ${['Market', 'Productivity %', 'Savings (AED)', 'SMO', 'Quality %', 'Leakage', 'Disputes (>5d)', 'Follow-up %', 'Unplanned Days', 'Learning', 'Total Score', 'Status', ''].map(h => `<th class="${TH}">${t(h)}</th>`).join('')}
+          ${['Market', 'Role', 'Productivity %', 'Savings (AED)', 'SMO', 'Quality %', 'Leakage', 'Disputes (>5d)', 'Follow-up %', 'Unplanned Days', 'Learning', 'Total Score', 'Status', ''].map(h => `<th class="${TH}">${t(h)}</th>`).join('')}
         </tr></thead>
         <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
           ${rows.length ? rows.map(({ mem, c }) => `
@@ -881,6 +902,7 @@ function viewTeam() {
             <td class="${TD} sticky start-0 z-10 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-800">
               <div class="flex items-center gap-2.5"><span class="w-8 h-8 rounded-full bg-navy/10 text-navy dark:bg-white/10 dark:text-white text-xs font-bold flex items-center justify-center">${esc(initials(mem.name))}</span><span class="font-semibold">${esc(mem.name)}</span></div></td>
             <td class="${TD} text-slate-500 dark:text-slate-400">${esc(mem.market)}</td>
+            <td class="${TD}">${roleCell(mem)}</td>
             <td class="${TD}">${cell(c.kpi.productivity.pct)}</td>
             <td class="${TD} tabnum">${nf0.format(c.savingsAED)}</td>
             <td class="${TD} tabnum">${c.smoCount}</td>
@@ -893,8 +915,8 @@ function viewTeam() {
             <td class="${TD}"><span class="font-bold tabnum text-base">${fmtPct(c.total, 1)}</span></td>
             <td class="${TD}">${statusBadge(c.total)}</td>
             <td class="${TD}"><button data-action="inspect" data-id="${mem.id}" class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-navy dark:text-slate-200 hover:bg-navy hover:text-white hover:border-navy transition">${ic('eye', 'w-3.5 h-3.5')}${t('Inspect Sheet')}</button>
-              <button data-action="remove-member" data-id="${mem.id}" class="ms-1 inline-flex items-center justify-center h-8 w-8 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition" title="${t('Remove access')}" aria-label="${t('Remove access')}: ${esc(mem.name)}">${ic('trash', 'w-3.5 h-3.5')}</button></td>
-          </tr>`).join('') : `<tr><td colspan="14" class="px-3 py-10 text-center text-slate-500">${t('No entries for this month yet.')}</td></tr>`}
+              ${isLeader() ? `<button data-action="remove-member" data-id="${mem.id}" class="ms-1 inline-flex items-center justify-center h-8 w-8 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition" title="${t('Remove access')}" aria-label="${t('Remove access')}: ${esc(mem.name)}">${ic('trash', 'w-3.5 h-3.5')}</button>` : ''}</td>
+          </tr>`).join('') : `<tr><td colspan="15" class="px-3 py-10 text-center text-slate-500">${t('No entries for this month yet.')}</td></tr>`}
         </tbody>
       </table>
     </div>
@@ -1147,7 +1169,7 @@ const LOGS = {
       { h: 'Claim ID', r: r => `<span class="font-mono text-xs">${esc(r.claimId)}</span>` },
       { h: 'Type', r: r => r.type === 'Financial Leakage' ? badge('red', t('Financial Leakage')) : `<span class="text-slate-500">${t('Normal')}</span>` },
       { h: 'QA Score %', r: r => `<span class="tabnum font-semibold ${r.status === 'Under Discussion' ? 'text-slate-400 line-through' : STATUS[statusOf(r.score / 100)].text}" ${r.status === 'Under Discussion' ? `title="${t('Excluded from QA average')}"` : ''}>${r.score}%</span>` },
-      { h: 'Status', r: r => `<button data-action="toggle-dispute" data-id="${r.id}" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold border transition ${r.status === 'Final' ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800' : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-800'}" title="Toggle">${ic('swap', 'w-3 h-3')}${t(r.status)}</button>` },
+      { h: 'Status', r: r => `<button data-action="toggle-dispute" data-id="${r.id}" ${canEdit(r) ? '' : 'disabled title="Approved entries can only be changed by a Senior or Team Leader"'} class="disabled:cursor-not-allowed disabled:opacity-70 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold border transition ${r.status === 'Final' ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800' : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-800'}" title="Toggle">${ic('swap', 'w-3 h-3')}${t(r.status)}</button>` },
       { h: 'Days Open', r: r => r.status !== 'Under Discussion' ? '<span class="text-slate-300 dark:text-slate-600">—</span>' : isOverdue(r) ? badge('red', `${daysOpen(r)} ${t('days')}`) : `<span class="tabnum text-slate-600 dark:text-slate-300">${daysOpen(r)} ${t('days')}</span>` },
       { h: 'Comment', r: r => `<span class="text-slate-500">${esc(r.comment)}</span>` },
     ],
@@ -1216,7 +1238,7 @@ function defaultDate() {
 function viewLog(key) {
   const L = LOGS[key]; const id = activeId(); const mem = memberById(id); const m = S.ui.month;
   const c = calc(id, m, curDay());
-  const rows = rowsFor(key, id, m, curDay()).slice().sort((a, b) => b.date.localeCompare(a.date));
+  const rows = rowsAll(key, id, m, curDay()).slice().sort((a, b) => b.date.localeCompare(a.date));
   const field = (f) => {
     const common = `id="f-${f.name}" name="${f.name}" class="${INPUT}" ${f.optional ? '' : 'required'}`;
     let input;
@@ -1229,7 +1251,8 @@ function viewLog(key) {
   const gridCls = nCols >= 7 ? 'lg:grid-cols-7' : nCols === 6 ? 'lg:grid-cols-6' : 'lg:grid-cols-5';
   return `
   ${pageHeader(`<span class="inline-flex items-center gap-2.5"><span class="w-9 h-9 rounded-lg bg-brandteal/10 text-brandteal flex items-center justify-center">${ic(L.icon, 'w-5 h-5')}</span>${t(L.title)}</span>`, L.subtitle(), memberPicker() + monthPill())}
-  <div class="flex flex-wrap gap-2 mb-4">${L.summary(c).join('')}</div>
+  <div class="flex flex-wrap gap-2 mb-4">${L.summary(c).join('')}${(() => { const n = rows.filter(r => approvalOf(r) === 'pending').length; return n ? badge('amber', `${n} pending approval`) : ''; })()}</div>
+  ${!isReviewer() ? `<p class="-mt-2 mb-4 text-xs text-slate-500 dark:text-slate-400">New entries wait for approval by a Senior or Team Leader and count toward your score once approved.</p>` : ''}
   <form data-form="log" data-log="${key}" class="${CARD} p-4 sm:p-5 mb-6">
     <p class="text-xs font-semibold uppercase tracking-wider text-brandteal mb-3">${t('Quick Add')}</p>
     <div class="grid sm:grid-cols-2 ${gridCls} gap-3 items-end">
@@ -1240,16 +1263,87 @@ function viewLog(key) {
   <div class="${CARD} overflow-hidden">
     <div class="overflow-x-auto thin-scroll max-h-[34rem] overflow-y-auto">
       <table class="min-w-full text-sm">
-        <thead class="${THEAD} sticky top-0 z-10"><tr>${L.cols.map(c2 => `<th class="${TH}">${t(c2.h)}</th>`).join('')}<th class="${TH} text-end"></th></tr></thead>
+        <thead class="${THEAD} sticky top-0 z-10"><tr>${L.cols.map(c2 => `<th class="${TH}">${t(c2.h)}</th>`).join('')}<th class="${TH}">Approval</th><th class="${TH} text-end"></th></tr></thead>
         <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
           ${rows.length ? rows.map(r => `<tr class="${L.rowCls ? L.rowCls(r) : ''} hover:bg-slate-50/80 dark:hover:bg-slate-800/40">${L.cols.map(c2 => `<td class="${TD}">${c2.r(r)}</td>`).join('')}
-            <td class="${TD} text-end"><button data-action="delete-row" data-log="${key}" data-id="${r.id}" class="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-xs font-semibold text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition" aria-label="${t('Delete')}">${ic('trash', 'w-3.5 h-3.5')}<span class="hidden sm:inline">${t('Delete')}</span></button></td></tr>`).join('')
-          : `<tr><td colspan="${L.cols.length + 1}" class="px-3 py-12 text-center text-slate-500">${t('No entries for this month yet.')}</td></tr>`}
+            <td class="${TD}">${approvalCell(key, r)}</td>
+            <td class="${TD} text-end">${!canDelete(r) ? '' : `<button data-action="delete-row" data-log="${key}" data-id="${r.id}" class="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-xs font-semibold text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition" aria-label="${t('Delete')}">${ic('trash', 'w-3.5 h-3.5')}<span class="hidden sm:inline">${t('Delete')}</span></button>`}</td></tr>`).join('')
+          : `<tr><td colspan="${L.cols.length + 2}" class="px-3 py-12 text-center text-slate-500">${t('No entries for this month yet.')}</td></tr>`}
         </tbody>
       </table>
     </div>
     <div class="px-4 py-2.5 text-xs text-slate-500 border-t border-slate-100 dark:border-slate-800">${rows.length} ${S.ui.lang === 'ar' ? 'إدخال' : 'entries'} · ${periodLabel()}</div>
   </div>`;
+}
+
+/* ============================================================
+   APPROVALS
+   ============================================================ */
+const LOG_TITLES = { productivity: 'Productivity', savings: 'Savings', smo: 'SMO', quality: 'Quality', followups: 'Follow up', learning: 'Learning', system: 'System issue' };
+const isMine = (r) => r.memberId === S.meId;
+const canEdit = (r) => isReviewer() || (isMine(r) && approvalOf(r) === 'pending');
+const canDelete = (r) => isReviewer() || (isMine(r) && approvalOf(r) !== 'approved');
+// Pending rows of team members (not the reviewer's own, which are saved approved).
+const pendingAll = () => { const out = []; Object.entries(S.logs).forEach(([log, arr]) => arr.forEach(r => { if (approvalOf(r) === 'pending') out.push({ log, r }); })); return out.sort((a, b) => a.r.date.localeCompare(b.r.date)); };
+function describe(log, r) {
+  switch (log) {
+    case 'productivity': return `${r.dayType} · ${r.cases} cases · planned: ${r.planned}`;
+    case 'savings': return `${esc(r.claimId)} · ${fxOf(r.country).currency} ${nf1.format(r.amount)} (AED ${nf0.format(toAED(r))}) · ${esc(r.country || 'UAE')}`;
+    case 'smo': return `${esc(r.claimId)} · ${esc(r.specialty)} · ${r.outcome}`;
+    case 'quality': return `${esc(r.claimId)} · ${r.type} · QA ${r.score}% · ${r.status}`;
+    case 'followups': return `${esc(r.ref)} · ${r.status}`;
+    case 'learning': return `${r.category} · ${fmtNum(r.hours)} h${r.topic ? ' · ' + esc(r.topic) : ''}`;
+    case 'system': return `${r.type} · ${r.minutes} min${r.description ? ' · ' + esc(r.description) : ''}`;
+  }
+  return '';
+}
+function approvalCell(log, r) {
+  const a = approvalOf(r);
+  if (a === 'pending') return isReviewer()
+    ? `<span class="inline-flex gap-1"><button data-action="approve" data-log="${log}" data-id="${r.id}" class="h-7 px-2.5 rounded-md text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white">Approve</button><button data-action="reject" data-log="${log}" data-id="${r.id}" class="h-7 px-2.5 rounded-md text-xs font-semibold border border-rose-200 text-rose-700 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/40">Reject</button></span>`
+    : badge('amber', 'Pending');
+  if (a === 'rejected') return `<span title="${esc(r.reason || '')}">${badge('red', 'Rejected')}</span>${r.reason ? `<span class="ms-1 text-xs text-slate-500">${esc(r.reason)}</span>` : ''}`;
+  return badge('green', 'Approved');
+}
+function roleCell(mem) {
+  if (!isLeader() || mem.id === S.meId) return `<span class="text-xs font-semibold text-slate-600 dark:text-slate-300">${roleLabel(mem.role)}</span>`;
+  return `<select data-change="role" data-id="${mem.id}" aria-label="Role for ${esc(mem.name)}" class="h-8 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">${ROLES.map(([v, l]) => `<option value="${v}" ${mem.role === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+}
+function viewApprovals() {
+  const items = pendingAll().filter(({ r }) => !S.ui.apprWho || r.memberId === S.ui.apprWho);
+  const who = (id) => (S.users.find(u => u.id === id) || S.team.find(u => u.id === id) || { name: 'Unknown' });
+  const people = [...new Set(pendingAll().map(x => x.r.memberId))];
+  const right = `<select data-change="appr-who" class="${SELECT_SM}" aria-label="Filter by specialist"><option value="">Everyone</option>${people.map(id => `<option value="${id}" ${S.ui.apprWho === id ? 'selected' : ''}>${esc(who(id).name)}</option>`).join('')}</select>
+    ${items.length ? `<button data-action="approve-all" class="${BTN_T}">${ic('check')}Approve all (${items.length})</button>` : ''}`;
+  return `
+  ${pageHeader('Approvals', 'Entries added by Claims Specialists wait here. Only approved entries count toward scores.', right)}
+  <div class="${CARD} overflow-hidden">
+    <div class="overflow-x-auto thin-scroll">
+      <table class="min-w-full text-sm">
+        <thead class="${THEAD}"><tr>${['Specialist', 'Sheet', 'Date', 'Details', 'Reject reason (optional)', ''].map(h => `<th class="${TH}">${h}</th>`).join('')}</tr></thead>
+        <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+          ${items.length ? items.map(({ log, r }) => `<tr class="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+            <td class="${TD} font-semibold">${esc(who(r.memberId).name)}</td>
+            <td class="${TD}"><span class="inline-flex px-2 py-0.5 rounded-md text-xs font-medium bg-brandteal/10 text-brandteal dark:text-teal-300">${LOG_TITLES[log]}</span></td>
+            <td class="${TD} tabnum">${fmtDate(r.date)} ${r.date.slice(0, 4)}</td>
+            <td class="${TD} text-slate-600 dark:text-slate-300 whitespace-normal min-w-[16rem]">${describe(log, r)}</td>
+            <td class="${TD}"><input id="reason-${r.id}" class="${INPUT} h-8 w-48" placeholder="Why it was rejected"></td>
+            <td class="${TD} text-end">${approvalCell(log, r)}</td></tr>`).join('')
+          : `<tr><td colspan="6" class="px-3 py-14 text-center text-slate-500">Nothing waiting for approval. 🎉</td></tr>`}
+        </tbody>
+      </table>
+    </div>
+  </div>`;
+}
+function usersCard() {
+  if (!isLeader()) return '';
+  const list = [...S.users].sort((a, b) => ROLES.findIndex(x => x[0] === b.role) - ROLES.findIndex(x => x[0] === a.role) || a.name.localeCompare(b.name));
+  return `<div class="${CARD} p-5 mt-6">
+    <h2 class="font-semibold text-navy dark:text-white mb-1">Users & roles</h2>
+    <p class="text-xs text-slate-500 mb-4">Change anyone's role. Seniors and Team Leaders see the whole team and approve entries; only Team Leaders manage users and settings.</p>
+    <div class="overflow-x-auto"><table class="min-w-full text-sm"><tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+      ${list.map(u => `<tr><td class="py-2 pe-4 font-medium whitespace-nowrap">${esc(u.name)}${u.id === S.meId ? ' <span class="text-xs text-slate-400">(you)</span>' : ''}</td><td class="py-2 pe-4 text-slate-500 whitespace-nowrap">${esc(u.email)}</td><td class="py-2">${roleCell(u)}</td></tr>`).join('')}
+    </tbody></table></div></div>`;
 }
 
 /* ============================================================
@@ -1262,7 +1356,7 @@ function viewSettings() {
   const num = (key, label, kind = 'num', step = 'any') => `<div><label class="${LABEL}" for="s-${key}">${t(label)}</label><input id="s-${key}" type="number" step="${step}" min="0" data-setting="${key}" data-kind="${kind}" value="${kind === 'pct' ? +(st[key] * 100).toFixed(2) : st[key]}" class="${INPUT}"></div>`;
   return `
   ${pageHeader(t('Settings & Targets'), S.ui.lang === 'ar' ? 'تُطبق التغييرات فورًا على كل الحسابات.' : 'Changes apply instantly to every calculation across all sheets.', isLeader() ? `<button data-action="restore-settings" class="${BTN_O} h-9">${t('Restore default settings')}</button><button data-action="load-sample" class="${BTN_O} h-9">${t('Load sample data')}</button>` : '')}
-  ${!isLeader() ? `<div class="mb-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 dark:bg-amber-950/30 dark:border-amber-900 dark:text-amber-300 text-sm flex items-center gap-2">${ic('lock')}${S.ui.lang === 'ar' ? 'الإعدادات للقراءة فقط لدور أخصائي المطالبات.' : 'Settings are read-only in the Claims Specialist role.'}</div>` : ''}
+  ${!isLeader() ? `<div class="mb-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 dark:bg-amber-950/30 dark:border-amber-900 dark:text-amber-300 text-sm flex items-center gap-2">${ic('lock')}${S.ui.lang === 'ar' ? 'الإعدادات للقراءة فقط لدور أخصائي المطالبات.' : 'Only a Team Leader can change settings.'}</div>` : ''}
   <fieldset ${isLeader() ? '' : 'disabled'} class="grid xl:grid-cols-3 gap-6 disabled:opacity-70">
     <div class="${CARD} p-5">
       <h2 class="font-semibold text-navy dark:text-white mb-4">${t('Targets')}</h2>
@@ -1296,7 +1390,8 @@ function viewSettings() {
       </table>
       <p class="mt-3 text-xs text-slate-500">${S.ui.lang === 'ar' ? 'الدولة الفارغة تُعامل كالإمارات (1.0).' : 'Blank country defaults to UAE (1.0).'}</p>
     </div>
-  </fieldset>`;
+  </fieldset>
+  ${usersCard()}`;
 }
 
 /* ============================================================
@@ -1306,7 +1401,7 @@ function exportCSV() {
   const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const p = (v) => v == null ? '' : (v * 100).toFixed(1) + '%';
   let rows, name;
-  if (S.ui.tab === 'team' && isLeader()) {
+  if (S.ui.tab === 'team' && isReviewer()) {
     const m = S.ui.month;
     rows = [['Specialist', 'Market', 'Productivity %', 'Savings (AED)', 'SMO', 'Quality %', 'Leakage', 'Disputes >5d', 'Follow-up %', 'Unplanned Days', 'Learning (h)', 'Total Score', 'Status']];
     S.team.forEach(mem => { const c = calc(mem.id, m, curDay()); rows.push([mem.name, mem.market, p(c.kpi.productivity.pct), Math.round(c.savingsAED), c.smoCount, p(c.qa), c.leakage, c.overdue, p(c.kpi.followups.pct), c.unplanned, c.hours, p(c.total), STATUS[statusOf(c.total)].label]); });
@@ -1419,11 +1514,29 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'export-csv': exportCSV(); break;
+    case 'approve': case 'reject': {
+      const r = S.logs[el.dataset.log]?.find(x => x.id === el.dataset.id); if (!r || !isReviewer()) break;
+      const reason = el.dataset.action === 'reject' ? ($('#reason-' + r.id)?.value.trim() || '') : '';
+      const patch = { approval: el.dataset.action === 'approve' ? 'approved' : 'rejected', reviewedBy: SESSION.name, reviewedAt: isoDate(new Date()), reason };
+      const prev = { approval: r.approval, reviewedBy: r.reviewedBy, reviewedAt: r.reviewedAt, reason: r.reason };
+      Object.assign(r, patch); save(); render();
+      persist(FB.updateEntry(r.id, patch), () => Object.assign(r, prev)).then(ok => ok && toast(patch.approval === 'approved' ? 'Approved' : 'Rejected', patch.approval === 'approved' ? 'success' : 'warn'));
+      break;
+    }
+    case 'approve-all': {
+      if (!isReviewer()) break;
+      const items = pendingAll().filter(({ r }) => !S.ui.apprWho || r.memberId === S.ui.apprWho).map(x => x.r);
+      if (!items.length || !armed(el)) break;
+      const patch = { approval: 'approved', reviewedBy: SESSION.name, reviewedAt: isoDate(new Date()), reason: '' };
+      items.forEach(r => Object.assign(r, patch)); save(); render();
+      persist(FB.updateMany(items.map(r => r.id), patch), () => items.forEach(r => { r.approval = 'pending'; })).then(ok => ok && toast(`Approved ${items.length} entries`, 'success'));
+      break;
+    }
     case 'add-member': openAddMember(); break;
     case 'modal-close': closeModal(); break;
     case 'toggle-dispute': {
       const r = S.logs.quality.find(x => x.id === el.dataset.id);
-      if (r) {
+      if (r && canEdit(r)) {
         const prev = r.status; r.status = prev === 'Final' ? 'Under Discussion' : 'Final'; save(); render();
         persist(FB.updateEntry(r.id, { status: r.status }), () => { r.status = prev; }).then(ok => ok && toast(`${r.claimId} → ${t(r.status)}`, 'info'));
       }
@@ -1431,7 +1544,7 @@ document.addEventListener('click', (e) => {
     }
     case 'delete-row': {
       const log = el.dataset.log; const arr = S.logs[log]; const idx = arr.findIndex(x => x.id === el.dataset.id);
-      if (idx < 0) break;
+      if (idx < 0 || !canDelete(arr[idx])) break;
       const [removed] = arr.splice(idx, 1); save(); render();
       persist(FB.deleteEntry(removed.id), () => arr.splice(idx, 0, removed)).then(ok => ok && toast(t('Entry deleted'), 'warn', { label: t('Undo'), fn: () => {
         arr.splice(Math.min(idx, arr.length), 0, removed); save(); render();
@@ -1461,6 +1574,16 @@ document.addEventListener('submit', (e) => {
     err.classList.add('hidden'); btn.disabled = true; btn.textContent = t('Signing in…');
     S.ui.lastEmail = email; save();
     FB.signIn(email, fd.password, !!fd.remember).catch(e => { btn.disabled = false; btn.textContent = t('Sign In to Portal'); showErr(errText(e)); $('#password').value = ''; $('#password').focus(); });
+  } else if (kind === 'setpw') {
+    const err = $('#pw-err'); const btn = $('#pw-btn');
+    const showErr = (m) => { err.textContent = m; err.classList.remove('hidden'); };
+    if (!fd.current) { showErr('Enter the temporary password you were given.'); return; }
+    if ((fd.next || '').length < 8) { showErr('The new password must be at least 8 characters.'); return; }
+    if (fd.next !== fd.confirm) { showErr('The two new passwords do not match.'); return; }
+    if (fd.next === fd.current) { showErr('Choose a password different from the temporary one.'); return; }
+    btn.disabled = true; btn.textContent = 'Saving…';
+    FB.changePassword(fd.current, fd.next).then(() => { toast('Password saved', 'success'); startSession(CURRENT_USER, true); })
+      .catch(e => { btn.disabled = false; btn.textContent = 'Save password and continue'; showErr(/invalid-credential|wrong-password/.test(e.code || '') ? 'The temporary password is not correct.' : errText(e)); });
   } else if (kind === 'member') {
     const err = $('#member-err'); const btn = $('#member-btn');
     const name = (fd.name || '').trim(), email = (fd.email || '').trim(), password = fd.password || '';
@@ -1469,13 +1592,15 @@ document.addEventListener('submit', (e) => {
     if (password.length < 6) { showErr(t('Password must be at least 6 characters.')); return; }
     btn.disabled = true;
     FB.createMember({ email, password, name, market: fd.market, role: fd.role }).then(m => {
-      if (m.role === 'specialist') { S.team.push({ id: m.id, name: m.name, market: m.market, email: m.email }); if (!S.ui.activeMember) S.ui.activeMember = m.id; }
+      const u = { id: m.id, name: m.name, market: m.market, email: m.email, role: m.role };
+      S.users.push(u);
+      if (m.role !== 'leader') { S.team.push({ ...u }); if (!S.ui.activeMember) S.ui.activeMember = m.id; }
       save(); closeModal(); render();
-      toast(`${t('Account created')}: ${email}`, 'success');
+      toast(`${t('Account created')}: ${email}. They will set their own password at first sign-in.`, 'success');
     }).catch(e => { btn.disabled = false; showErr(errText(e)); });
   } else if (kind === 'log') {
     const log = form.dataset.log; const L = LOGS[log];
-    const row = { memberId: activeId() };
+    const row = { memberId: activeId(), approval: isReviewer() ? 'approved' : 'pending' };
     if (!row.memberId) { toast(t('Add your first team member to start.'), 'warn'); return; }
     for (const f of L.fields) {
       let v = (fd[f.name] ?? '').toString().trim();
@@ -1492,7 +1617,8 @@ document.addEventListener('submit', (e) => {
       const d = parseDate(row.date);
       const other = d.getFullYear() !== S.ui.year || d.getMonth() !== S.ui.month || (S.ui.mode === 'day' && d.getDate() !== S.ui.day);
       render();
-      toast(other ? `${t('Entry added')} → ${monthName(d.getMonth())} ${d.getFullYear()}` : t('Entry added'), 'success');
+      const note = row.approval === 'pending' ? ' — waiting for approval' : '';
+      toast((other ? `${t('Entry added')} → ${monthName(d.getMonth())} ${d.getFullYear()}` : t('Entry added')) + note, 'success');
     }).catch(e => { if (btn) btn.disabled = false; toast(errText(e), 'error'); });
   }
 });
@@ -1500,6 +1626,23 @@ document.addEventListener('submit', (e) => {
 document.addEventListener('change', (e) => {
   const el = e.target;
   const ch = el.dataset.change;
+  if (ch === 'appr-who') { S.ui.apprWho = el.value; render(); return; }
+  if (ch === 'role') {
+    const id = el.dataset.id, role = el.value;
+    if (!isLeader() || id === S.meId) { render(); return; }
+    const u = S.users.find(x => x.id === id); const tm = S.team.find(x => x.id === id);
+    const prev = (u || tm).role;
+    const apply = (rl) => {
+      if (u) u.role = rl;
+      const inTeam = S.team.find(x => x.id === id);
+      if (rl === 'leader' && inTeam) S.team = S.team.filter(x => x.id !== id);
+      else if (rl !== 'leader') { if (inTeam) inTeam.role = rl; else if (u) S.team.push({ ...u }); }
+      if (!S.team.find(x => x.id === S.ui.activeMember)) S.ui.activeMember = S.team[0]?.id || null;
+    };
+    apply(role); save(); render();
+    persist(FB.setRole(id, role), () => apply(prev)).then(ok => ok && toast(`${(u || tm).name} is now ${roleLabel(role)}`, 'success'));
+    return;
+  }
   if (ch === 'pmonth') { setPeriod(S.ui.year, +el.value, S.ui.day); return; }
   if (ch === 'pyear') {
     const y = parseInt(el.value, 10);
@@ -1555,9 +1698,10 @@ async function startSession(user, fresh) {
   try {
     const prof = await FB.profile(user.uid);
     if (!prof) { PHASE = (await FB.adminExists()) ? 'noaccess' : 'claim'; render(); return; }
-    SESSION = { uid: user.uid, email: user.email, name: prof.name || user.email, role: prof.role === 'leader' ? 'leader' : 'specialist' };
+    SESSION = { uid: user.uid, email: user.email, name: prof.name || user.email, role: ROLES.some(x => x[0] === prof.role) ? prof.role : 'specialist' };
+    if (prof.mustChangePassword) { PHASE = 'setpw'; render(); return; }
     await reloadData(prof);
-    if (fresh) S.ui.tab = isLeader() ? 'team' : 'dashboard';
+    if (fresh) S.ui.tab = isReviewer() ? 'team' : 'dashboard';
     PHASE = 'app'; save(); render();
   } catch (e) { console.error(e); PHASE = 'error'; PHASE_MSG = errText(e); render(); }
 }
