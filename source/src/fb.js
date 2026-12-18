@@ -76,7 +76,11 @@ const FB = {
     return { users, team, entries, settings: st.exists() ? st.data() : null };
   },
 
-  async addEntry(data) { return (await addDoc(collection(db, 'entries'), data)).id; },
+  // A Productivity day is stored as "<uid>_<date>", so the database holds at most one per user and date.
+  async addEntry(data) {
+    if (data.log === 'productivity') { const id = `${data.uid}_${data.date}`; await setDoc(doc(db, 'entries', id), data); return id; }
+    return (await addDoc(collection(db, 'entries'), data)).id;
+  },
   setEntry(id, data) { return setDoc(doc(db, 'entries', id), data); },
   updateEntry(id, patch) { return updateDoc(doc(db, 'entries', id), patch); },
   deleteEntry(id) { return deleteDoc(doc(db, 'entries', id)); },
@@ -137,7 +141,7 @@ const FB = {
   // The sheet is stored under the entry's id in 'sheets' and read only when someone opens it.
   async addDayWithSheet(entry, savings, sheet) {
     const b = writeBatch(db);
-    const ref = doc(collection(db, 'entries'));
+    const ref = doc(db, 'entries', `${entry.uid}_${entry.date}`);
     b.set(ref, entry);
     const savingIds = savings.map(sv => { const r = doc(collection(db, 'entries')); b.set(r, { ...sv, source: ref.id }); return r.id; });
     b.set(doc(db, 'sheets', ref.id), sheet);
@@ -162,7 +166,7 @@ const FB = {
     const ids = [];
     for (let i = 0; i < rows.length; i += 400) {
       const b = writeBatch(db);
-      rows.slice(i, i + 400).forEach(r => { const ref = doc(collection(db, 'entries')); ids.push(ref.id); b.set(ref, r); });
+      rows.slice(i, i + 400).forEach(r => { const ref = r.log === 'productivity' ? doc(db, 'entries', `${r.uid}_${r.date}`) : doc(collection(db, 'entries')); ids.push(ref.id); b.set(ref, r); });
       await b.commit();
       onProgress && onProgress(Math.min(rows.length, i + 400), rows.length);
     }

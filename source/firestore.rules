@@ -50,13 +50,18 @@ service cloud.firestore {
     // Log entries. approval: 'pending' | 'approved' | 'rejected' (missing = approved, for older rows).
     // A specialist only adds their own rows as pending, may change them only while pending,
     // and may delete them unless approved. Reviewers can do anything.
+    // A Productivity day's id is "<uid>_<date>": one day per user and date. A specialist cannot
+    // overwrite a day that exists, or move a pending one to another date.
+    function dayId(d) { return d.uid + '_' + d.date; }
     match /entries/{id} {
       allow read: if isReviewer() || (isMember() && resource.data.uid == request.auth.uid);
-      allow create: if isReviewer()
-        || (isMember() && request.resource.data.uid == request.auth.uid && request.resource.data.approval == 'pending');
+      allow create: if (request.resource.data.get('log', '') != 'productivity' || id == dayId(request.resource.data))
+        && (isReviewer()
+          || (isMember() && request.resource.data.uid == request.auth.uid && request.resource.data.approval == 'pending'));
       allow update: if isReviewer()
         || (isMember() && resource.data.uid == request.auth.uid
             && resource.data.get('approval', 'approved') == 'pending'
+            && resource.data.get('log', '') != 'productivity'
             && request.resource.data.uid == request.auth.uid
             && request.resource.data.approval == 'pending');
       allow delete: if isReviewer()

@@ -1218,6 +1218,23 @@ function renderKeepForm() {
   const f2 = document.querySelector('form[data-form="log"]');
   if (f2) vals.forEach(([n, v]) => { const e = f2.elements[n]; if (e) e.value = v; });
 }
+// One Productivity day per user and date. A rejected day may be replaced; any other one blocks a new upload.
+function dayEntry(mid, date) {
+  const same = S.logs.productivity.filter(r => r.memberId === mid && r.date === date);
+  return same.find(r => approvalOf(r) !== 'rejected') || same[0] || null;
+}
+const dupMessage = (date) => `${fmtDate(date)} ${date.slice(0, 4)} is already logged. Delete that day first if you need to upload it again (only possible while it is not approved).`;
+// Before saving a day: stop on a duplicate, and remove a rejected day for the same date.
+async function prepareDay(mid, date) {
+  await ensureYear(+date.slice(0, 4));
+  const old = dayEntry(mid, date);
+  if (!old) return;
+  if (approvalOf(old) !== 'rejected') { const e = new Error(dupMessage(date)); e.code = 'duplicate-day'; throw e; }
+  const linked = linkedRows(old.id);
+  await (old.fileName || linked.length ? FB.deleteDay(old.id, linked.map(x => x.id)) : FB.deleteEntry(old.id));
+  S.logs.productivity = S.logs.productivity.filter(r => r !== old);
+  S.logs.savings = S.logs.savings.filter(x => x.source !== old.id); S.logs.smo = S.logs.smo.filter(x => x.source !== old.id);
+}
 async function loadDaySheet(file) {
   if (!file) return;
   if (file.size > 15 * 1024 * 1024) { toast('That file is too big (over 15 MB).', 'error'); return; }
@@ -1226,6 +1243,11 @@ async function loadDaySheet(file) {
   catch (e) { console.error(e); toast('Could not read that file. Save it as .xlsx and try again.', 'error'); renderKeepForm(); return; }
   if (parsed.error) { toast(parsed.error, 'error'); renderKeepForm(); return; }
   if (parsed.dates.length > 1) { toast(`The sheet has ${parsed.dates.length} different dates (${parsed.dates.map(d => fmtDate(d)).join(', ')}). Upload one day at a time.`, 'error'); renderKeepForm(); return; }
+  if (parsed.dates[0]) {
+    await ensureYear(+parsed.dates[0].slice(0, 4));
+    const old = dayEntry(activeId(), parsed.dates[0]);
+    if (old && approvalOf(old) !== 'rejected') { toast(dupMessage(parsed.dates[0]), 'error'); renderKeepForm(); return; }
+  }
   DAY_SHEET = parsed;
   renderKeepForm();
   if (parsed.dates[0]) { const d = $('#f-date'); if (d) d.value = parsed.dates[0]; }
@@ -1960,14 +1982,15 @@ document.addEventListener('submit', (e) => {
       ...sheet.savings.map(x => ['savings', { ...base, claimId: x.claimId, country: x.country, region: x.region, decision: x.decision, amount: x.amount, notes: x.notes || 'From daily sheet' }]),
       ...sheet.smo.map(x => ['smo', { ...base, claimId: x.claimId, specialty: '', outcome: x.outcome, notes: x.notes || 'From daily sheet' }]),
     ];
-    const saving = sheet
+    const prep = log === 'productivity' ? prepareDay(row.memberId, row.date) : Promise.resolve();
+    const saving = prep.then(() => sheet
       ? FB.addDayWithSheet(toDoc(log, row), extra.map(([l, x]) => toDoc(l, x)), { uid: row.memberId, date: row.date, fileName: sheet.name.slice(0, 200), head: sheet.head, rows: sheet.rows.map(v => ({ v })), total: sheet.total })
           .then(({ id, savingIds }) => {
             extra.forEach(([l, x], i) => { x.id = savingIds[i]; x.source = id; S.logs[l].push(x); });
             ['savings', 'smo'].forEach(l => S.logs[l].sort((a, b) => a.date.localeCompare(b.date)));
             DAY_SHEET = null; return id;
           })
-      : FB.addEntry(toDoc(log, row));
+      : FB.addEntry(toDoc(log, row)));
     saving.then(newId => {
       row.id = newId;
       S.logs[log].push(row); S.logs[log].sort((a, b) => a.date.localeCompare(b.date));
@@ -1977,7 +2000,7 @@ document.addEventListener('submit', (e) => {
       render();
       const note = row.approval === 'pending' ? ' — waiting for approval' : '';
       toast((other ? `${t('Entry added')} → ${monthName(d.getMonth())} ${d.getFullYear()}` : t('Entry added')) + note, 'success');
-    }).catch(e => { if (btn) btn.disabled = false; toast(errText(e), 'error'); });
+    }).catch(e => { if (btn) btn.disabled = false; toast(e.code === 'duplicate-day' ? e.message : errText(e), 'error'); if (e.code === 'duplicate-day') { DAY_SHEET = null; renderKeepForm(); } });
   }
 });
 
@@ -2074,7 +2097,7 @@ function boot() {
   let firstAuth = true;
   FB.onAuth(user => {
     const fresh = !firstAuth; firstAuth = false;
-    if (!user) { $('#toasts').innerHTML = ''; SESSION = null; CURRENT_USER = null; S.team = []; S.logs = emptyLogs(); PHASE = 'signin'; render(); return; }
+    if (!user) { $('#toasts').innerHTML = ''; DAY_SHEET = null; PROD_DAY_TYPE = 'Work'; SESSION = null; CURRENT_USER = null; S.team = []; S.logs = emptyLogs(); PHASE = 'signin'; render(); return; }
     startSession(user, fresh);
   });
 }
