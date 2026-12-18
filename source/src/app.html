@@ -323,7 +323,7 @@ const emptyLogs = () => ({ productivity: [], savings: [], smo: [], quality: [], 
 function defaultUi() {
   const now = new Date();
   return { lang: 'en', theme: window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
-    month: now.getFullYear() === DEFAULT_SETTINGS.year ? now.getMonth() : 2, tab: 'team', activeMember: null, market: 'all', status: 'all', drawer: false, lastEmail: '' };
+    year: now.getFullYear(), month: now.getMonth(), day: now.getDate(), mode: 'month', tab: 'team', activeMember: null, market: 'all', status: 'all', drawer: false, lastEmail: '' };
 }
 function loadUi() { try { return JSON.parse(localStorage.getItem(UI_KEY) || 'null') || {}; } catch (e) { return {}; } }
 let S = { settings: clone(DEFAULT_SETTINGS), team: [], logs: emptyLogs(), ui: { ...defaultUi(), ...loadUi(), drawer: false, lang: 'en' }, meId: null };
@@ -352,13 +352,35 @@ async function persist(promise, rollback) {
   try { await promise; return true; }
   catch (e) { console.error(e); toast(errText(e) || t('Could not save. Check your connection and try again.'), 'error'); if (rollback) { rollback(); save(); render(); } return false; }
 }
+// Years whose entries are in memory. A specialist loads all of their own rows at once ('all').
+let LOADED = new Set();
+function mergeEntries(entries) {
+  const seen = new Set(); Object.values(S.logs).forEach(a => a.forEach(r => seen.add(r.id)));
+  entries.forEach(e => { if (seen.has(e.id)) return; const { log, uid, ...rest } = e; if (S.logs[log]) S.logs[log].push({ ...rest, memberId: uid }); });
+  Object.values(S.logs).forEach(a => a.sort((x, y) => x.date.localeCompare(y.date)));
+}
+async function ensureYear(y) {
+  if (!SESSION || LOADED === 'all' || LOADED.has(y)) return;
+  LOADED.add(y);
+  try { mergeEntries(await FB.loadYear(y)); }
+  catch (e) { LOADED.delete(y); toast(errText(e), 'error'); }
+}
+function setPeriod(y, m, d, mode) {
+  const last = new Date(y, m + 1, 0).getDate();
+  S.ui.year = y; S.ui.month = m; S.ui.day = Math.min(Math.max(1, d || 1), last);
+  if (mode) S.ui.mode = mode;
+  _asOf = null; save();
+  // Start the load before redrawing: the redraw can fire the year box's change event again.
+  if (SESSION && LOADED !== 'all' && !LOADED.has(y)) { const loading = ensureYear(y); toast(`Loading ${y}…`, 'info'); render(); loading.then(render); }
+  else render();
+}
 async function reloadData(profile) {
-  const d = await FB.loadAll(profile);
+  const d = await FB.loadAll(profile, S.ui.year);
+  LOADED = profile.role === 'leader' ? new Set([S.ui.year]) : 'all';
   S.team = d.team.map(u => ({ id: u.id, name: u.name || u.email, market: u.market || 'UAE', email: u.email || '' }));
   S.settings = d.settings ? { ...clone(DEFAULT_SETTINGS), ...d.settings } : clone(DEFAULT_SETTINGS);
   S.logs = emptyLogs();
-  d.entries.forEach(e => { const { log, uid, ...rest } = e; if (S.logs[log]) S.logs[log].push({ ...rest, memberId: uid }); });
-  Object.values(S.logs).forEach(a => a.sort((x, y) => x.date.localeCompare(y.date)));
+  mergeEntries(d.entries);
   S.meId = profile.id;
   if (isLeader() && !S.team.find(m => m.id === S.ui.activeMember)) S.ui.activeMember = S.team[0]?.id || null;
   if (!isLeader() && S.ui.tab === 'team') S.ui.tab = 'dashboard';
@@ -369,19 +391,20 @@ async function reloadData(profile) {
    CALCULATION ENGINE
    ============================================================ */
 let _asOf = null;
-// "As of" date for dispute ageing: today, or — when today is before the scorecard year — the latest logged date.
+// Disputes age against today's date.
 function asOf() {
   if (_asOf) return _asOf;
   const today = new Date(); today.setHours(0, 0, 0, 0);
-  if (today.getFullYear() >= S.settings.year) return (_asOf = today);
-  let max = null;
-  Object.values(S.logs).forEach(a => a.forEach(r => { if (!max || r.date > max) max = r.date; }));
-  return (_asOf = max ? parseDate(max) : today);
+  return (_asOf = today);
 }
 const daysOpen = (r) => Math.max(0, Math.floor((asOf() - parseDate(r.date)) / 86400000));
 const isOverdue = (r) => r.status === 'Under Discussion' && daysOpen(r) > 5;
-const inMonth = (r, m) => +r.date.slice(0, 4) === S.settings.year && +r.date.slice(5, 7) - 1 === m;
-const rowsFor = (log, mid, m) => S.logs[log].filter(r => r.memberId === mid && inMonth(r, m));
+const curDay = () => S.ui.mode === 'day' ? S.ui.day : null;
+const inMonth = (r, m, d = null) => +r.date.slice(0, 4) === S.ui.year && +r.date.slice(5, 7) - 1 === m && (d == null || +r.date.slice(8, 10) === d);
+// Working days (Sun–Thu) in a month; daily targets are the monthly target divided by this.
+const workdays = (y, m) => { let n = 0; const last = new Date(y, m + 1, 0).getDate(); for (let d = 1; d <= last; d++) { const w = new Date(y, m, d).getDay(); if (w !== 5 && w !== 6) n++; } return n || 1; };
+const periodLabel = () => S.ui.mode === 'day' ? `${pad(S.ui.day)} ${monthName(S.ui.month)} ${S.ui.year}` : `${monthName(S.ui.month)} ${S.ui.year}`;
+const rowsFor = (log, mid, m, d = null) => S.logs[log].filter(r => r.memberId === mid && inMonth(r, m, d));
 const dayFactor = (type) => type === 'Work' ? 1 : type === 'Half Day' ? S.settings.halfDayFactor : 0;
 const fxOf = (country) => S.settings.fxRates[country] || S.settings.fxRates['UAE'];
 const toAED = (r) => (+r.amount || 0) * (r.country ? fxOf(r.country).rate : 1);
@@ -400,35 +423,36 @@ const STATUS = {
   none: { label: 'No data', badge: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400', bar: 'bg-slate-300 dark:bg-slate-700', text: 'text-slate-500 dark:text-slate-400' },
 };
 
-function calc(mid, m) {
+function calc(mid, m, d = null) {
   const st = S.settings;
-  const prod = rowsFor('productivity', mid, m);
+  const per = d == null ? 1 : 1 / workdays(S.ui.year, m);
+  const prod = rowsFor('productivity', mid, m, d);
   const casesDone = sum(prod, r => +r.cases || 0);
   const targetCases = sum(prod, r => st.dailyProductivityTarget * dayFactor(r.dayType));
   const unplanned = prod.filter(isUnplanned).length;
-  const sav = rowsFor('savings', mid, m);
+  const sav = rowsFor('savings', mid, m, d);
   const savingsAED = sum(sav, toAED);
-  const smo = rowsFor('smo', mid, m);
-  const q = rowsFor('quality', mid, m);
+  const smo = rowsFor('smo', mid, m, d);
+  const q = rowsFor('quality', mid, m, d);
   const qIncl = q.filter(r => r.status !== 'Under Discussion');
   const qa = qIncl.length ? avg(qIncl.map(r => +r.score || 0)) / 100 : null;
   const leakage = q.filter(r => r.type === 'Financial Leakage').length;
   const overdue = q.filter(isOverdue).length;
   const underDiscussion = q.filter(r => r.status === 'Under Discussion').length;
-  const fu = rowsFor('followups', mid, m);
+  const fu = rowsFor('followups', mid, m, d);
   const fuDone = fu.filter(r => r.status === 'Done').length, fuMissed = fu.filter(r => r.status === 'Missed').length;
-  const learn = rowsFor('learning', mid, m);
+  const learn = rowsFor('learning', mid, m, d);
   const hours = sum(learn, r => +r.hours || 0);
-  const sys = rowsFor('system', mid, m);
+  const sys = rowsFor('system', mid, m, d);
 
   const kpi = {
     productivity: { actual: casesDone, target: targetCases, pct: targetCases > 0 ? casesDone / targetCases : null },
-    savings: { actual: savingsAED, target: st.monthlySavingsTarget, pct: sav.length && st.monthlySavingsTarget > 0 ? savingsAED / st.monthlySavingsTarget : null },
-    smo: { actual: smo.length, target: st.monthlySmoTarget, pct: smo.length && st.monthlySmoTarget > 0 ? smo.length / st.monthlySmoTarget : null },
+    savings: { actual: savingsAED, target: st.monthlySavingsTarget * per, pct: sav.length && st.monthlySavingsTarget > 0 ? savingsAED / (st.monthlySavingsTarget * per) : null },
+    smo: { actual: smo.length, target: st.monthlySmoTarget * per, pct: smo.length && st.monthlySmoTarget > 0 ? smo.length / (st.monthlySmoTarget * per) : null },
     quality: { actual: qa, target: 1, pct: qa },
     followups: { actual: fuDone, target: fuDone + fuMissed, pct: (fuDone + fuMissed) ? fuDone / (fuDone + fuMissed) : null },
     schedule: { actual: unplanned, target: 0, pct: prod.length ? Math.max(0, 1 - unplanned * st.unplannedPenalty) : null },
-    learning: { actual: hours, target: st.monthlyLearningTarget, pct: learn.length && st.monthlyLearningTarget > 0 ? hours / st.monthlyLearningTarget : null },
+    learning: { actual: hours, target: st.monthlyLearningTarget * per, pct: learn.length && st.monthlyLearningTarget > 0 ? hours / (st.monthlyLearningTarget * per) : null },
   };
   let earned = 0, activeWeight = 0;
   KPI_DEFS.forEach(({ key }) => {
@@ -681,7 +705,7 @@ const NAV = [
 ];
 
 function sidebarNav() {
-  const score = calc(activeId(), S.ui.month).total;
+  const score = calc(activeId(), S.ui.month, curDay()).total;
   return `
   <nav class="flex-1 overflow-y-auto thin-scroll px-3 py-4 space-y-6" aria-label="Sheets">
     ${NAV.map(g => `
@@ -704,9 +728,23 @@ function sidebarNav() {
   </div>`;
 }
 
+function periodPicker() {
+  const seg = (mode, label) => `<button data-action="period-mode" data-mode="${mode}" class="h-full px-2.5 text-xs font-semibold transition ${S.ui.mode === mode ? 'bg-navy text-white dark:bg-navy-light' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}" aria-pressed="${S.ui.mode === mode}">${label}</button>`;
+  const arrow = (dir, icon) => `<button data-action="period-step" data-dir="${dir}" class="${ICON_BTN} hidden sm:inline-flex" aria-label="${dir < 0 ? 'Previous' : 'Next'}">${icon}</button>`;
+  const field = S.ui.mode === 'day'
+    ? `<label class="sr-only" for="pdate">Date</label><input id="pdate" type="date" data-change="pdate" value="${S.ui.year}-${pad(S.ui.month + 1)}-${pad(S.ui.day)}" class="${SELECT_SM} font-semibold">`
+    : `<label class="sr-only" for="pmonth">Month</label><select id="pmonth" data-change="pmonth" class="${SELECT_SM} font-semibold">${MONTHS_EN.map((_, i) => `<option value="${i}" ${i === S.ui.month ? 'selected' : ''}>${monthName(i)}</option>`).join('')}</select>
+       <label class="sr-only" for="pyear">Year</label><input id="pyear" type="number" min="1900" max="2200" step="1" data-change="pyear" value="${S.ui.year}" class="${SELECT_SM} w-[5.5rem] font-semibold tabnum">`;
+  return `<div class="flex items-center gap-1">
+    ${arrow(-1, '<svg class="w-4 h-4 rtl:-scale-x-100" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>')}
+    <div class="hidden sm:flex h-9 rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden" role="group" aria-label="Period">${seg('month', 'Month')}${seg('day', 'Day')}</div>
+    ${field}
+    ${arrow(1, '<svg class="w-4 h-4 rtl:-scale-x-100" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg>')}
+  </div>`;
+}
+
 function viewShell() {
   const dark = S.ui.theme === 'dark';
-  const year = S.settings.year;
   const userName = SESSION.name;
   return `
   <header class="sticky top-0 z-40 h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200 dark:border-slate-800">
@@ -718,10 +756,7 @@ function viewShell() {
         <span class="hidden md:block text-sm font-semibold text-slate-600 dark:text-slate-300 truncate">${t('KPI Scorecard & Operations Tracker')}</span>
       </div>
       <div class="ms-auto flex items-center gap-1.5 sm:gap-2">
-        <label class="sr-only" for="gmonth">${t('Month')}</label>
-        <select id="gmonth" data-change="month" class="${SELECT_SM} font-semibold">
-          ${MONTHS_EN.map((_, i) => `<option value="${i}" ${i === S.ui.month ? 'selected' : ''}>${monthName(i)} ${year}</option>`).join('')}
-        </select>
+        ${periodPicker()}
         <button data-action="toggle-theme" class="${ICON_BTN}" aria-label="${t(dark ? 'Light mode' : 'Dark mode')}">${ic(dark ? 'sun' : 'moon')}</button>
         <span class="hidden md:inline-flex items-center gap-2 h-9 px-3 rounded-full border border-brandteal/30 bg-brandteal/10 text-brandteal dark:text-teal-300 text-xs font-semibold">${ic(isLeader() ? 'users' : 'shield', 'w-3.5 h-3.5')}${t(isLeader() ? 'Team Leader' : 'Claims Specialist')}</span>
         <span class="hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-full bg-navy text-white text-xs font-bold dark:bg-navy-light" title="${esc(userName)}">${esc(initials(userName))}</span>
@@ -763,7 +798,7 @@ function pageHeader(title, subtitle, right = '') {
     <div class="min-w-0"><h1 class="text-2xl font-bold tracking-tight text-navy dark:text-white">${title}</h1>${subtitle ? `<p class="mt-1 text-sm text-slate-500 dark:text-slate-400">${subtitle}</p>` : ''}</div>
     <div class="flex flex-wrap items-center gap-2">${right}</div></div>`;
 }
-const monthPill = () => `<span class="inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-navy/5 dark:bg-white/5 border border-navy/10 dark:border-white/10 text-sm font-semibold text-navy dark:text-slate-200">${ic('calendar', 'w-3.5 h-3.5')}${monthName(S.ui.month)} ${S.settings.year}</span>`;
+const monthPill = () => `<span class="inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-navy/5 dark:bg-white/5 border border-navy/10 dark:border-white/10 text-sm font-semibold text-navy dark:text-slate-200">${ic('calendar', 'w-3.5 h-3.5')}${periodLabel()}</span>`;
 function memberPicker() {
   const id = activeId(); const mem = memberById(id);
   if (!isLeader()) return `<span class="inline-flex items-center gap-2 h-9 px-3 rounded-full bg-brandteal/10 text-brandteal dark:text-teal-300 text-sm font-semibold">${ic('users', 'w-3.5 h-3.5')}${t('My Scorecard')} · ${esc(mem?.name || '')}</span>`;
@@ -783,7 +818,7 @@ function statCard(icon, label, value, sub, extra = '', accent = 'text-brandteal 
    ============================================================ */
 function viewTeam() {
   const m = S.ui.month;
-  let rows = S.team.map(mem => ({ mem, c: calc(mem.id, m) }));
+  let rows = S.team.map(mem => ({ mem, c: calc(mem.id, m, curDay()) }));
   if (S.ui.market !== 'all') rows = rows.filter(r => r.mem.market === S.ui.market);
   if (S.ui.status !== 'all') rows = rows.filter(r => statusOf(r.c.total) === S.ui.status);
 
@@ -792,7 +827,7 @@ function viewTeam() {
   const dist = { green: 0, amber: 0, red: 0 };
   rows.forEach(r => { const s = statusOf(r.c.total); if (dist[s] != null) dist[s]++; });
   const totalSav = sum(rows, r => r.c.savingsAED);
-  const savTarget = rows.length * S.settings.monthlySavingsTarget;
+  const savTarget = sum(rows, r => r.c.kpi.savings.target);
   const tCases = sum(rows, r => r.c.casesDone), tTarget = sum(rows, r => r.c.targetCases);
   const tProd = tTarget ? tCases / tTarget : null;
   const tSmo = sum(rows, r => r.c.smoCount);
@@ -811,7 +846,7 @@ function viewTeam() {
   // Alerts
   const alerts = [];
   rows.forEach(({ mem, c }) => {
-    rowsFor('quality', mem.id, m).filter(isOverdue).forEach(r => alerts.push({ sev: 'red', icon: 'clock', mem, text: `${r.claimId} — ${t('Under Discussion')} ${daysOpen(r)} ${t('days')} (> 5)` }));
+    rowsFor('quality', mem.id, m, curDay()).filter(isOverdue).forEach(r => alerts.push({ sev: 'red', icon: 'clock', mem, text: `${r.claimId} — ${t('Under Discussion')} ${daysOpen(r)} ${t('days')} (> 5)` }));
     if (c.leakage) alerts.push({ sev: c.leakage > 1 ? 'red' : 'amber', icon: 'coins', mem, text: `${c.leakage} × ${t('Financial Leakage')}` });
     if (c.unplanned) alerts.push({ sev: 'amber', icon: 'calendar', mem, text: `${c.unplanned} ${t('Unplanned Days')} (−${fmtPct(c.unplanned * S.settings.unplannedPenalty)} ${t('Schedule adherence')})` });
   });
@@ -899,7 +934,7 @@ function kpiActualTarget(key, k) {
   switch (key) {
     case 'productivity': return [`${nf0.format(k.actual)} ${t('cases')}`, `${nf0.format(k.target)} ${t('cases')}`];
     case 'savings': return [fmtAED(k.actual), fmtAED(k.target)];
-    case 'smo': return [`${k.actual}`, `${k.target}`];
+    case 'smo': return [`${k.actual}`, fmtNum(k.target)];
     case 'quality': return [fmtPct(k.actual, 1), '100%'];
     case 'followups': return [`${k.actual} ${t('Done')}`, `${k.target}`];
     case 'schedule': return [`${k.actual} ${t('Unplanned')}`, '0'];
@@ -908,7 +943,7 @@ function kpiActualTarget(key, k) {
 }
 function viewDashboard() {
   const id = activeId(); const mem = memberById(id); const m = S.ui.month;
-  const c = calc(id, m);
+  const c = calc(id, m, curDay());
   const y = ytd(id, m);
   const monthly = MONTHS_EN.map((_, i) => calc(id, i).total);
   const savPct = c.kpi.savings.pct;
@@ -943,16 +978,17 @@ function viewDashboard() {
     </div>`;
 
   return `
-  ${pageHeader(t('KPI Scorecard Dashboard'), `${esc(mem?.name || '')} · ${esc(mem?.market || '')} · ${monthName(m)} ${S.settings.year}`, memberPicker() + monthPill())}
+  ${pageHeader(t('KPI Scorecard Dashboard'), `${esc(mem?.name || '')} · ${esc(mem?.market || '')} · ${periodLabel()}`, memberPicker() + monthPill())}
   <div class="grid sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
-    ${statCard('trend', t('Total Monthly Score'), fmtPct(c.total, 1), `${statusBadge(c.total)} <span class="ms-1">${t('Weight')}: ${fmtPct(c.activeWeight)}</span>`, progress(c.total), 'text-white bg-navy dark:bg-navy-light')}
+    ${statCard('trend', S.ui.mode === 'day' ? 'Daily Score' : t('Total Monthly Score'), fmtPct(c.total, 1), `${statusBadge(c.total)} <span class="ms-1">${t('Weight')}: ${fmtPct(c.activeWeight)}</span>`, progress(c.total), 'text-white bg-navy dark:bg-navy-light')}
     ${statCard('calendar', t('YTD Average Score'), fmtPct(y.avg, 1), `${y.months} / ${m + 1} ${t('Month')}`, `<div class="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">${statusBadge(y.avg)}<span>${S.ui.lang === 'ar' ? 'الوتيرة السنوية' : 'Annual pace'}</span></div>`)}
-    ${statCard('coins', t('Savings vs Target'), `<span class="text-2xl">AED</span> ${nf0.format(c.savingsAED)}`, `${t('Target')}: ${fmtAED(S.settings.monthlySavingsTarget)} · ${fmtPct(savPct)}`, progress(savPct))}
+    ${statCard('coins', t('Savings vs Target'), `<span class="text-2xl">AED</span> ${nf0.format(c.savingsAED)}`, `${t('Target')}: ${fmtAED(c.kpi.savings.target)} · ${fmtPct(savPct)}`, progress(savPct))}
     ${statCard('shield', t('Quality (Avg QA %)'), fmtPct(c.qa, 1), `${c.qCount} audits · ${c.underDiscussion} ${t('Under Discussion')}`, `<div class="flex flex-wrap gap-2">${badge(c.leakage ? 'red' : 'green', `${c.leakage} ${t('Financial Leakage')}`)}${badge(c.overdue ? 'red' : 'none', `<bdi dir="ltr">${c.overdue} &gt; 5d</bdi>`)}</div>`)}
   </div>
 
+  ${S.ui.mode === 'day' ? `<div class="mb-4 p-3 rounded-lg bg-accent/10 border border-accent/20 text-sm text-slate-700 dark:text-slate-200 flex items-center gap-2">${ic('info', 'w-4 h-4 text-accent')}Daily view: Savings, SMO and Learning targets are the monthly target ÷ ${workdays(S.ui.year, m)} working days.</div>` : ''}
   <div class="${CARD} overflow-hidden mb-6">
-    <div class="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between"><h2 class="font-semibold text-navy dark:text-white">${t('KPI')} Scorecard</h2><span class="text-xs text-slate-500">${monthName(m)} ${S.settings.year}</span></div>
+    <div class="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between"><h2 class="font-semibold text-navy dark:text-white">${t('KPI')} Scorecard</h2><span class="text-xs text-slate-500">${periodLabel()}</span></div>
     <div class="overflow-x-auto thin-scroll">
       <table class="min-w-full text-sm">
         <thead class="${THEAD}"><tr>${['KPI', 'Weight', 'Actual', 'Target', 'Achievement %', 'Points', 'Status'].map(h => `<th class="${TH}">${t(h)}</th>`).join('')}</tr></thead>
@@ -968,7 +1004,7 @@ function viewDashboard() {
 
   <div class="grid lg:grid-cols-5 gap-6">
     <div class="${CARD} p-5 lg:col-span-2">
-      <h2 class="font-semibold text-navy dark:text-white">${t('Quality & System Detail (Selected Month)')}</h2>
+      <h2 class="font-semibold text-navy dark:text-white">${S.ui.mode === 'day' ? 'Quality & System Detail (Selected Day)' : t('Quality & System Detail (Selected Month)')}</h2>
       <dl class="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
         ${[
           ['coins', 'Financial leakage cases', `${c.leakage} <span class="text-xs font-normal text-slate-500">(${fmtPct(c.leakagePct, 2)} ${S.ui.lang === 'ar' ? 'من الحالات' : 'of cases'})</span>`, c.leakage ? 'text-rose-600 dark:text-rose-400' : ''],
@@ -979,7 +1015,7 @@ function viewDashboard() {
       </dl>
     </div>
     <div class="${CARD} p-5 lg:col-span-3">
-      <div class="flex items-center justify-between gap-2"><h2 class="font-semibold text-navy dark:text-white">${S.settings.year} ${t('Monthly Score Trajectory')}</h2><span class="text-xs text-slate-500">${t('Click a bar to jump to that month.')}</span></div>
+      <div class="flex items-center justify-between gap-2"><h2 class="font-semibold text-navy dark:text-white">${S.ui.year} ${t('Monthly Score Trajectory')}</h2><span class="text-xs text-slate-500">${t('Click a bar to jump to that month.')}</span></div>
       ${chart}
     </div>
   </div>`;
@@ -1002,7 +1038,7 @@ function viewMonthly() {
         <thead class="${THEAD}"><tr>${heads.map(h => `<th class="${TH}">${t(h)}</th>`).join('')}</tr></thead>
         <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
           ${data.map((c, i) => `<tr data-action="set-month" data-m="${i}" class="cursor-pointer ${i === S.ui.month ? 'bg-brandteal/10 dark:bg-brandteal/15' : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'}">
-            <td class="${TD} font-semibold ${i === S.ui.month ? 'text-brandteal' : ''}">${monthName(i)} ${S.settings.year}</td>
+            <td class="${TD} font-semibold ${i === S.ui.month ? 'text-brandteal' : ''}">${monthName(i)} ${S.ui.year}</td>
             <td class="${TD}">${cell(c.kpi.productivity.pct)}</td>
             <td class="${TD} tabnum">${c.savingsCount ? nf0.format(c.savingsAED) : '—'}</td>
             <td class="${TD}">${cell(c.kpi.savings.pct)}</td>
@@ -1171,15 +1207,16 @@ const LOGS = {
 };
 
 function defaultDate() {
-  const y = S.settings.year, m = S.ui.month;
+  const y = S.ui.year, m = S.ui.month;
+  if (S.ui.mode === 'day') return `${y}-${pad(m + 1)}-${pad(S.ui.day)}`;
   const today = new Date();
   if (today.getFullYear() === y && today.getMonth() === m) return isoDate(today);
   return `${y}-${pad(m + 1)}-01`;
 }
 function viewLog(key) {
   const L = LOGS[key]; const id = activeId(); const mem = memberById(id); const m = S.ui.month;
-  const c = calc(id, m);
-  const rows = rowsFor(key, id, m).slice().sort((a, b) => b.date.localeCompare(a.date));
+  const c = calc(id, m, curDay());
+  const rows = rowsFor(key, id, m, curDay()).slice().sort((a, b) => b.date.localeCompare(a.date));
   const field = (f) => {
     const common = `id="f-${f.name}" name="${f.name}" class="${INPUT}" ${f.optional ? '' : 'required'}`;
     let input;
@@ -1211,7 +1248,7 @@ function viewLog(key) {
         </tbody>
       </table>
     </div>
-    <div class="px-4 py-2.5 text-xs text-slate-500 border-t border-slate-100 dark:border-slate-800">${rows.length} ${S.ui.lang === 'ar' ? 'إدخال' : 'entries'} · ${monthName(m)} ${S.settings.year}</div>
+    <div class="px-4 py-2.5 text-xs text-slate-500 border-t border-slate-100 dark:border-slate-800">${rows.length} ${S.ui.lang === 'ar' ? 'إدخال' : 'entries'} · ${periodLabel()}</div>
   </div>`;
 }
 
@@ -1230,7 +1267,6 @@ function viewSettings() {
     <div class="${CARD} p-5">
       <h2 class="font-semibold text-navy dark:text-white mb-4">${t('Targets')}</h2>
       <div class="grid sm:grid-cols-2 xl:grid-cols-1 gap-4">
-        ${num('year', 'Year', 'num', 1)}
         ${num('dailyProductivityTarget', 'Daily productivity target (cases/day)', 'num', 1)}
         ${num('halfDayFactor', 'Half-day factor', 'num', 0.05)}
         ${num('monthlySavingsTarget', 'Monthly savings target (AED)', 'num', 1000)}
@@ -1273,13 +1309,13 @@ function exportCSV() {
   if (S.ui.tab === 'team' && isLeader()) {
     const m = S.ui.month;
     rows = [['Specialist', 'Market', 'Productivity %', 'Savings (AED)', 'SMO', 'Quality %', 'Leakage', 'Disputes >5d', 'Follow-up %', 'Unplanned Days', 'Learning (h)', 'Total Score', 'Status']];
-    S.team.forEach(mem => { const c = calc(mem.id, m); rows.push([mem.name, mem.market, p(c.kpi.productivity.pct), Math.round(c.savingsAED), c.smoCount, p(c.qa), c.leakage, c.overdue, p(c.kpi.followups.pct), c.unplanned, c.hours, p(c.total), STATUS[statusOf(c.total)].label]); });
-    name = `NEXtCARE_Team_Scorecard_${MONTHS_EN[m]}_${S.settings.year}.csv`;
+    S.team.forEach(mem => { const c = calc(mem.id, m, curDay()); rows.push([mem.name, mem.market, p(c.kpi.productivity.pct), Math.round(c.savingsAED), c.smoCount, p(c.qa), c.leakage, c.overdue, p(c.kpi.followups.pct), c.unplanned, c.hours, p(c.total), STATUS[statusOf(c.total)].label]); });
+    name = `NEXtCARE_Team_Scorecard_${S.ui.mode === 'day' ? pad(S.ui.day) + '_' : ''}${MONTHS_EN[m]}_${S.ui.year}.csv`;
   } else {
     const id = activeId(); const mem = memberById(id) || { name: SESSION.name };
     rows = [['Specialist', 'Month', ...KPI_DEFS.map(k => k.label + ' %'), 'Cases Done', 'Savings (AED)', 'SMO', 'Leakage', 'Disputes >5d', 'Learning (h)', 'Active Weight', 'Total Score', 'Status']];
-    MONTHS_EN.forEach((mn, i) => { const c = calc(id, i); rows.push([mem.name, `${mn} ${S.settings.year}`, ...KPI_DEFS.map(k => p(c.kpi[k.key].pct)), c.casesDone, Math.round(c.savingsAED), c.smoCount, c.leakage, c.overdue, c.hours, p(c.activeWeight), p(c.total), STATUS[statusOf(c.total)].label]); });
-    name = `NEXtCARE_Scorecard_${mem.name.replace(/\s+/g, '_')}_${S.settings.year}.csv`;
+    MONTHS_EN.forEach((mn, i) => { const c = calc(id, i); rows.push([mem.name, `${mn} ${S.ui.year}`, ...KPI_DEFS.map(k => p(c.kpi[k.key].pct)), c.casesDone, Math.round(c.savingsAED), c.smoCount, c.leakage, c.overdue, c.hours, p(c.activeWeight), p(c.total), STATUS[statusOf(c.total)].label]); });
+    name = `NEXtCARE_Scorecard_${mem.name.replace(/\s+/g, '_')}_${S.ui.year}.csv`;
   }
   const csv = '\uFEFF' + rows.map(r => r.map(q).join(',')).join('\r\n');
   const a = document.createElement('a');
@@ -1363,10 +1399,10 @@ document.addEventListener('click', (e) => {
     case 'load-sample': {
       if (!S.team.length) { toast(t('Add your first team member to start.'), 'warn'); break; }
       if (!armed(el)) break;
-      const logs = seed(S.team, S.settings.year);
+      const logs = seed(S.team, S.ui.year);
       const rows = []; Object.entries(logs).forEach(([log, arr]) => arr.forEach(r => rows.push(toDoc(log, r))));
       el.disabled = true; toast(`${t('Saving…')} (${rows.length})`, 'info');
-      FB.importEntries(rows).then(async () => { await reloadData(await FB.profile(SESSION.uid)); S.ui.month = 2; save(); render(); toast(S.ui.lang === 'ar' ? 'تم تحميل البيانات التجريبية' : 'Sample data loaded for Jan–Mar', 'success'); })
+      FB.importEntries(rows).then(async () => { await reloadData(await FB.profile(SESSION.uid)); S.ui.month = 2; S.ui.mode = 'month'; save(); render(); toast(S.ui.lang === 'ar' ? 'تم تحميل البيانات التجريبية' : 'Sample data loaded for Jan–Mar', 'success'); })
         .catch(e => { el.disabled = false; toast(errText(e), 'error'); });
       break;
     }
@@ -1374,7 +1410,14 @@ document.addEventListener('click', (e) => {
     case 'drawer-open': S.ui.drawer = true; render(); break;
     case 'drawer-close': S.ui.drawer = false; render(); break;
     case 'inspect': S.ui.activeMember = el.dataset.id; S.ui.tab = el.dataset.goto || 'dashboard'; save(); render(); window.scrollTo({ top: 0 }); break;
-    case 'set-month': S.ui.month = +el.dataset.m; save(); render(); break;
+    case 'set-month': setPeriod(S.ui.year, +el.dataset.m, S.ui.day, 'month'); break;
+    case 'period-mode': setPeriod(S.ui.year, S.ui.month, S.ui.day, el.dataset.mode); break;
+    case 'period-step': {
+      const dir = +el.dataset.dir;
+      if (S.ui.mode === 'day') { const d = new Date(S.ui.year, S.ui.month, S.ui.day + dir); setPeriod(d.getFullYear(), d.getMonth(), d.getDate()); }
+      else { const d = new Date(S.ui.year, S.ui.month + dir, 1); setPeriod(d.getFullYear(), d.getMonth(), S.ui.day); }
+      break;
+    }
     case 'export-csv': exportCSV(); break;
     case 'add-member': openAddMember(); break;
     case 'modal-close': closeModal(); break;
@@ -1447,7 +1490,7 @@ document.addEventListener('submit', (e) => {
       S.logs[log].push(row); S.logs[log].sort((a, b) => a.date.localeCompare(b.date));
       save();
       const d = parseDate(row.date);
-      const other = d.getFullYear() !== S.settings.year || d.getMonth() !== S.ui.month;
+      const other = d.getFullYear() !== S.ui.year || d.getMonth() !== S.ui.month || (S.ui.mode === 'day' && d.getDate() !== S.ui.day);
       render();
       toast(other ? `${t('Entry added')} → ${monthName(d.getMonth())} ${d.getFullYear()}` : t('Entry added'), 'success');
     }).catch(e => { if (btn) btn.disabled = false; toast(errText(e), 'error'); });
@@ -1457,7 +1500,16 @@ document.addEventListener('submit', (e) => {
 document.addEventListener('change', (e) => {
   const el = e.target;
   const ch = el.dataset.change;
-  if (ch === 'month') { S.ui.month = +el.value; save(); render(); return; }
+  if (ch === 'pmonth') { setPeriod(S.ui.year, +el.value, S.ui.day); return; }
+  if (ch === 'pyear') {
+    const y = parseInt(el.value, 10);
+    if (!(y >= 1900 && y <= 2200)) { toast('Enter a year between 1900 and 2200', 'error'); el.value = S.ui.year; return; }
+    setPeriod(y, S.ui.month, S.ui.day); return;
+  }
+  if (ch === 'pdate') {
+    if (!el.value) return;
+    const d = parseDate(el.value); setPeriod(d.getFullYear(), d.getMonth(), d.getDate()); return;
+  }
   if (ch === 'member') { S.ui.activeMember = el.value; save(); render(); return; }
   if (ch === 'market') { S.ui.market = el.value; save(); render(); return; }
   if (ch === 'status') { S.ui.status = el.value; save(); render(); return; }

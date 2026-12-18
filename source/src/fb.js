@@ -43,15 +43,23 @@ const FB = {
     await b.commit();
   },
 
-  async loadAll(profile) {
+  // Entries dated in one calendar year (date is stored as 'YYYY-MM-DD').
+  async loadYear(year) {
+    const q = query(collection(db, 'entries'), where('date', '>=', `${year}-01-01`), where('date', '<=', `${year}-12-31`));
+    return (await getDocs(q)).docs.map(d => ({ id: d.id, ...d.data() }));
+  },
+
+  // Team leader: profiles + the given year's entries. Specialist: own profile + all own entries.
+  async loadAll(profile, year) {
     const leader = profile.role === 'leader';
     let team;
     if (leader) {
       const us = await getDocs(collection(db, 'users'));
       team = us.docs.map(d => ({ id: d.id, ...d.data() })).filter(u => u.role === 'specialist');
     } else team = [profile];
-    const es = await getDocs(leader ? collection(db, 'entries') : query(collection(db, 'entries'), where('uid', '==', profile.id)));
-    const entries = es.docs.map(d => ({ id: d.id, ...d.data() }));
+    const entries = leader
+      ? await FB.loadYear(year)
+      : (await getDocs(query(collection(db, 'entries'), where('uid', '==', profile.id)))).docs.map(d => ({ id: d.id, ...d.data() }));
     const st = await getDoc(doc(db, 'settings', 'global'));
     return { team, entries, settings: st.exists() ? st.data() : null };
   },
