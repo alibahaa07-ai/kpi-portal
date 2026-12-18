@@ -4387,6 +4387,9 @@ const opt = (arr) => arr.map(v => ({ v, l: v }));
    converted to AED with the rates in Settings), turns rows whose Comments say "SMO" into SMO Cases rows,
    and keeps the whole sheet with the day so it can be reopened later. */
 let DAY_SHEET = null; // parsed sheet waiting to be saved with the next Productivity entry
+let PROD_DAY_TYPE = 'Work'; // Day Type chosen in the Productivity form; decides which fields show
+// Fields of a log form that apply right now (Productivity hides some depending on the Day Type).
+const formFields = (key) => LOGS[key].fields.filter(f => !f.show || f.show(PROD_DAY_TYPE));
 let OPEN_SHEET = null; // sheet shown in the viewer
 const MAX_SHEET_ROWS = 3000;
 const SHEET_COLS = [
@@ -4544,12 +4547,14 @@ const LOGS = {
   productivity: {
     title: 'Productivity', icon: 'activity',
     subtitle: () => (S.ui.lang === 'ar' ? 'سجل يومي للحالات المنجزة. يتم تعديل الهدف حسب نوع اليوم، والأيام غير المخطط لها تخصم من الالتزام بالجدول.' : `Daily case log. Target = ${S.settings.dailyProductivityTarget} × day-type factor; unplanned Half Day / Unpaid Leave deducts ${fmtPct(S.settings.unplannedPenalty)} from schedule adherence.`),
+    // Work and Half Day: the date comes from the uploaded sheet, so only the case count is typed.
+    // Off and leave days have no sheet: they need a date instead.
     fields: [
-      { name: 'date', label: 'Date', type: 'date' },
-      { name: 'dayType', label: 'Day Type', type: 'select', options: () => opt(DAY_TYPES) },
-      { name: 'planned', label: 'Planned in advance?', type: 'select', options: () => opt(['Yes', 'No']) },
-      { name: 'cases', label: 'Cases Done', type: 'number', min: 0, step: 1 },
-      { name: 'notes', label: 'Notes', type: 'text', optional: true },
+      { name: 'dayType', label: 'Day Type', type: 'select', options: () => opt(DAY_TYPES), value: () => PROD_DAY_TYPE },
+      { name: 'date', label: 'Date', type: 'date', show: (dt) => !needsFile(dt) },
+      { name: 'planned', label: 'Planned in advance?', type: 'select', options: () => opt(['Yes', 'No']), show: (dt) => dt === 'Half Day' || dt === 'Unpaid Leave' },
+      { name: 'cases', label: 'Cases Done', type: 'number', min: 0, step: 1, show: needsFile },
+      { name: 'notes', label: 'Notes', type: 'text', optional: true, show: (dt) => !needsFile(dt) },
     ],
     cols: [
       { h: 'Date', r: r => `<span class="font-medium">${fmtDate(r.date)}</span> <span class="text-slate-400 text-xs">${dayName(r.date)}</span>` },
@@ -4694,12 +4699,13 @@ function viewLog(key) {
   const field = (f) => {
     const common = `id="f-${f.name}" name="${f.name}" class="${INPUT}" ${f.optional ? '' : 'required'}`;
     let input;
-    if (f.type === 'select') input = `<select ${common}>${f.options().map(o => `<option value="${esc(o.v)}" ${key === 'savings' && f.name === 'country' && o.v === mem?.market ? 'selected' : ''}>${esc(t(o.l))}</option>`).join('')}</select>`;
+    if (f.type === 'select') input = `<select ${common}>${f.options().map(o => `<option value="${esc(o.v)}" ${(key === 'savings' && f.name === 'country' && o.v === mem?.market) || (f.value && o.v === f.value()) ? 'selected' : ''}>${esc(t(o.l))}</option>`).join('')}</select>`;
     else input = `<input ${common} type="${f.type}" ${f.type === 'date' ? `value="${defaultDate()}"` : ''} ${f.min != null ? `min="${f.min}"` : ''} ${f.max != null ? `max="${f.max}"` : ''} ${f.step != null ? `step="${f.step}"` : ''} placeholder="${esc(f.placeholder || '')}">`;
     return `<div><label for="f-${f.name}" class="${LABEL}">${t(f.label)}</label>${input}</div>`;
   };
   const preview = L.preview ? `<div><span class="${LABEL}">${t('Converted (AED)')}</span><div id="aed-preview" class="h-10 px-3 rounded-lg bg-brandteal/10 border border-brandteal/20 text-brandteal dark:text-teal-300 font-bold tabnum flex items-center">AED 0</div></div>` : '';
-  const nCols = L.fields.length + (L.preview ? 1 : 0) + 1;
+  const fields = formFields(key);
+  const nCols = Math.max(5, fields.length + (L.preview ? 1 : 0) + 1);
   const gridCls = nCols >= 7 ? 'lg:grid-cols-7' : nCols === 6 ? 'lg:grid-cols-6' : 'lg:grid-cols-5';
   return `
   ${pageHeader(`<span class="inline-flex items-center gap-2.5"><span class="w-9 h-9 rounded-lg bg-brandteal/10 text-brandteal flex items-center justify-center">${ic(L.icon, 'w-5 h-5')}</span>${t(L.title)}</span>`, L.subtitle(), memberPicker() + monthPill())}
@@ -4708,10 +4714,10 @@ function viewLog(key) {
   <form data-form="log" data-log="${key}" class="${CARD} p-4 sm:p-5 mb-6">
     <p class="text-xs font-semibold uppercase tracking-wider text-brandteal mb-3">${t('Quick Add')}</p>
     <div class="grid sm:grid-cols-2 ${gridCls} gap-3 items-end">
-      ${L.fields.map(field).join('')}${preview}
+      ${fields.map(field).join('')}${preview}
       <button class="${BTN_P}">${ic('plus')}${t('Add entry')}</button>
     </div>
-    ${key === 'productivity' ? daySheetBox() : ''}
+    ${key === 'productivity' && needsFile(PROD_DAY_TYPE) ? daySheetBox() : ''}
   </form>
   <div class="${CARD} overflow-hidden">
     <div class="overflow-x-auto thin-scroll max-h-[34rem] overflow-y-auto">
@@ -5101,20 +5107,23 @@ document.addEventListener('submit', (e) => {
     const log = form.dataset.log; const L = LOGS[log];
     const row = { memberId: activeId(), approval: isReviewer() ? 'approved' : 'pending' };
     if (!row.memberId) { toast(t('Add your first team member to start.'), 'warn'); return; }
-    for (const f of L.fields) {
+    for (const f of formFields(log)) {
       let v = (fd[f.name] ?? '').toString().trim();
       if (!f.optional && v === '') { toast(`${t(f.label)} — ${S.ui.lang === 'ar' ? 'مطلوب' : 'required'}`, 'error'); form.querySelector(`[name="${f.name}"]`)?.focus(); return; }
       if (f.type === 'number') { v = parseFloat(v); if (isNaN(v) || v < 0 || (f.max != null && v > f.max)) { toast(`${t(f.label)} — ${S.ui.lang === 'ar' ? 'قيمة غير صالحة' : 'invalid value'}`, 'error'); return; } }
       row[f.name] = v;
     }
-    if (log === 'productivity' && row.dayType !== 'Half Day' && row.dayType !== 'Unpaid Leave') row.planned = row.planned || 'Yes';
-    if (log === 'productivity' && needsFile(row.dayType) && !DAY_SHEET) {
-      toast('Upload the daily productivity sheet first. It is required for Work and Half Day entries.', 'error');
-      $('#claims-file')?.closest('label')?.focus(); return;
+    if (log === 'productivity') {
+      row.planned = row.planned || 'Yes'; row.notes = row.notes || '';
+      if (!needsFile(row.dayType)) row.cases = 0;
+      else if (!DAY_SHEET) {
+        toast('Upload the daily productivity sheet first. It is required for Work and Half Day entries.', 'error');
+        $('#claims-file')?.closest('label')?.focus(); return;
+      } else if (!DAY_SHEET.dates[0]) { toast('The sheet has no date in its Date column. Add the date to the sheet and upload it again.', 'error'); return; }
     }
-    const sheet = log === 'productivity' ? DAY_SHEET : null;
+    const sheet = log === 'productivity' && needsFile(row.dayType) ? DAY_SHEET : null;
     if (sheet) {
-      if (sheet.dates[0]) row.date = sheet.dates[0];
+      row.date = sheet.dates[0];
       row.fileName = sheet.name.slice(0, 200);
       row.fileClaims = sheet.total;
       row.fileApproved = sheet.approved;
@@ -5155,6 +5164,7 @@ document.addEventListener('change', (e) => {
   const ch = el.dataset.change;
   if (ch === 'appr-who') { S.ui.apprWho = el.value; render(); return; }
   if (ch === 'claims-file') { loadDaySheet(el.files && el.files[0]); return; }
+  if (el.id === 'f-dayType' && el.closest('form[data-log="productivity"]')) { PROD_DAY_TYPE = el.value; renderKeepForm(); return; }
   if (ch === 'role') {
     const id = el.dataset.id, role = el.value;
     const u = S.users.find(x => x.id === id); const tm = S.team.find(x => x.id === id);
