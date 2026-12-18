@@ -4341,7 +4341,8 @@ const opt = (arr) => arr.map(v => ({ v, l: v }));
 /* Daily productivity sheet attached to a Productivity entry.
    Expected columns (found by header name): Date, User, ASOP # (claim), Region, Decision, Sent for SO, Comments, Savings.
    The portal counts Approved cases, turns the Savings column into Savings Tracker rows (blank Region = UAE,
-   converted to AED with the rates in Settings) and keeps the whole sheet with the day so it can be reopened later. */
+   converted to AED with the rates in Settings), turns rows whose Comments say "SMO" into SMO Cases rows,
+   and keeps the whole sheet with the day so it can be reopened later. */
 let DAY_SHEET = null; // parsed sheet waiting to be saved with the next Productivity entry
 let OPEN_SHEET = null; // sheet shown in the viewer
 const MAX_SHEET_ROWS = 3000;
@@ -4375,11 +4376,16 @@ function parseDaySheet(name, rows) {
   if (!data.length) return { error: 'The sheet has headers but no cases.' };
   const get = (r, k) => col[k] >= 0 ? r[col[k]] : '';
   const dates = new Set(), users = new Set(), unknownRegions = new Set();
-  const decisions = {}; const savings = [];
+  const decisions = {}; const savings = []; const smo = []; const smoSeen = new Set();
   data.forEach(r => {
     const d = sheetDate(get(r, 'date')); if (d) dates.add(d);
     const u = cellText(get(r, 'user')); if (u) users.add(u);
     const dec = cellText(get(r, 'decision')) || '(blank)'; decisions[dec] = (decisions[dec] || 0) + 1;
+    const note = cellText(get(r, 'comments'));
+    if (/\bSMO\b/i.test(note)) {
+      const claim = cellText(get(r, 'claim'));
+      if (!smoSeen.has(claim)) { smoSeen.add(claim); smo.push({ claimId: claim, outcome: cellText(get(r, 'decision')), notes: note.slice(0, 300) }); }
+    }
     const amt = toNum(get(r, 'savings'));
     if (amt > 0) {
       const reg = cellText(get(r, 'region')); const key = regionKey(reg);
@@ -4391,7 +4397,7 @@ function parseDaySheet(name, rows) {
   const savingsAED = savings.reduce((a, x) => a + x.amount * fxOf(x.country).rate, 0);
   return {
     name, head, rows: data.slice(0, MAX_SHEET_ROWS).map(r => head.map((_, i) => cellText(col.date === i ? (sheetDate(r[i]) || r[i]) : r[i]).slice(0, 300))),
-    total: data.length, approved, decisions, savings, savingsAED, dates: [...dates].sort(), users: [...users], unknownRegions: [...unknownRegions],
+    total: data.length, approved, decisions, savings, savingsAED, smo, dates: [...dates].sort(), users: [...users], unknownRegions: [...unknownRegions],
   };
 }
 // Redraws without losing what was typed in the Quick Add form.
@@ -4420,7 +4426,7 @@ function daySheetBox() {
   if (!DAY_SHEET) return `<div class="mt-3 flex flex-wrap items-center gap-3">
       <label class="${BTN_O} cursor-pointer">${ic('download', 'w-4 h-4 rotate-180')}Upload daily productivity sheet (Excel)
         <input id="claims-file" type="file" accept=".xlsx,.xls,.csv" class="sr-only" data-change="claims-file"></label>
-      <span class="text-xs text-slate-500 dark:text-slate-400"><b class="text-rose-600 dark:text-rose-400">Required</b> for Work and Half Day. The portal counts the Approved cases, adds the sheet's savings to the Savings Tracker and keeps the sheet with this day.</span>
+      <span class="text-xs text-slate-500 dark:text-slate-400"><b class="text-rose-600 dark:text-rose-400">Required</b> for Work and Half Day. The portal counts the Approved cases, adds the sheet's savings and SMO cases (rows with "SMO" in Comments) and keeps the sheet with this day.</span>
     </div>`;
   const f = DAY_SHEET;
   const me = S.users.find(u => u.id === activeId()) || memberById(activeId());
@@ -4433,8 +4439,10 @@ function daySheetBox() {
         <span class="text-xs text-slate-500">${Object.entries(f.decisions).map(([k, n]) => `${esc(k)} ${n}`).join(' · ')} · ${f.total} rows</span>
         <span id="sheet-savings" class="font-bold text-emerald-700 dark:text-emerald-300">${fmtAED(f.savingsAED)} savings</span>
         <span class="text-xs text-slate-500">${f.savings.length} case${f.savings.length === 1 ? '' : 's'} with savings</span>
+        <span id="sheet-smo" class="font-bold text-navy dark:text-white">${f.smo.length} SMO</span>
         <button type="button" data-action="claims-clear" class="ms-auto text-xs font-semibold text-slate-500 hover:text-rose-600">Remove file</button>
       </div>
+      ${f.smo.length ? `<div class="mt-2 text-xs text-slate-600 dark:text-slate-300">SMO: ${f.smo.map(x => esc(x.claimId)).join(', ')}</div>` : ''}
       ${f.savings.length ? `<div class="mt-2 text-xs text-slate-600 dark:text-slate-300">${f.savings.map(x => `<span class="inline-flex me-3">${esc(x.claimId)}: ${fxOf(x.country).currency} ${nf1.format(x.amount)} = ${fmtAED(x.amount * fxOf(x.country).rate)}</span>`).join('')}</div>` : ''}
       ${otherUser ? `<p class="mt-2 text-xs text-amber-700 dark:text-amber-300">The sheet's User column says ${esc(f.users.join(', '))}, not ${esc(me.name)}.</p>` : ''}
       ${f.unknownRegions.length ? `<p class="mt-2 text-xs text-amber-700 dark:text-amber-300">Unknown region ${esc(f.unknownRegions.join(', '))}: its savings were counted as UAE (AED).</p>` : ''}
@@ -4450,6 +4458,8 @@ function fileCheck(r) {
   return ` <button type="button" data-action="view-sheet" data-id="${r.id}" title="Open the day's sheet: ${esc(r.fileName || '')}" class="ms-1 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-semibold ${same ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300' : 'bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300'}">Sheet: ${r.fileClaims}${same ? ' ✓' : ' ≠'}</button>`;
 }
 const linkedSavings = (id) => S.logs.savings.filter(x => x.source === id);
+// Savings and SMO rows that came from a day's sheet.
+const linkedRows = (id) => [...S.logs.savings, ...S.logs.smo].filter(x => x.source === id);
 async function openDaySheet(r) {
   const mem = S.users.find(u => u.id === r.memberId) || S.team.find(u => u.id === r.memberId);
   const shell = (body) => `
@@ -4474,6 +4484,7 @@ async function openDaySheet(r) {
       <p class="text-sm text-slate-600 dark:text-slate-300">${esc(sh.fileName || '')}</p>
       <div class="mt-3 flex flex-wrap items-center gap-2">${badge('none', `Entered: ${r.cases}`)}${badge(+r.fileClaims === +r.cases ? 'green' : 'red', `Approved in sheet: ${r.fileClaims}`)}
         ${Object.entries(r.fileDecisions || {}).map(([k, n]) => badge('none', `${esc(k)}: ${n}`)).join('')}
+        ${r.fileSmo ? badge('none', `SMO: ${r.fileSmo}`) : ''}
         ${r.fileSavingsAED ? badge('green', `Savings ${fmtAED(r.fileSavingsAED)}${sav.length ? ` (${sav.length} cases)` : ''}`) : ''}
         <input id="sheet-q" data-input="sheet-q" class="${INPUT} h-8 w-56 ms-auto" placeholder="Search claim, decision…" aria-label="Search the sheet">
         <button type="button" data-action="sheet-download" class="${BTN_O} h-8">${ic('download', 'w-4 h-4')}Download Excel</button></div>
@@ -4542,8 +4553,8 @@ const LOGS = {
       { h: 'Date', r: r => `<span class="font-medium">${fmtDate(r.date)}</span>` },
       { h: 'Claim ID', r: r => `<span class="font-mono text-xs">${esc(r.claimId)}</span>` },
       { h: 'Specialty', r: r => esc(r.specialty) },
-      { h: 'Outcome', r: r => `<span class="inline-flex px-2 py-0.5 rounded-md text-xs font-medium bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">${t(r.outcome)}</span>` },
-      { h: 'Notes', r: r => `<span class="text-slate-500">${esc(r.notes)}</span>` },
+      { h: 'Outcome', r: r => `<span class="inline-flex px-2 py-0.5 rounded-md text-xs font-medium bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">${esc(t(r.outcome))}</span>` },
+      { h: 'Notes', r: r => `<span class="text-slate-500">${esc(r.notes)}</span>${r.source ? ' <span class="ms-1 inline-flex px-1.5 py-0.5 rounded text-[11px] font-semibold bg-brandteal/10 text-brandteal dark:text-teal-300">daily sheet</span>' : ''}` },
     ],
     summary: (c) => [badge(statusOf(c.kpi.smo.pct), `${c.smoCount} / ${S.settings.monthlySmoTarget} ${t('SMO cases')}`)],
   },
@@ -4683,7 +4694,7 @@ const canDelete = (r) => !r.source && (isReviewer() || (isMine(r) && approvalOf(
 const pendingAll = () => { const out = []; Object.entries(S.logs).forEach(([log, arr]) => arr.forEach(r => { if (approvalOf(r) === 'pending' && !r.source) out.push({ log, r }); })); return out.sort((a, b) => a.r.date.localeCompare(b.r.date)); };
 function describe(log, r) {
   switch (log) {
-    case 'productivity': return `${r.dayType} · ${r.cases} cases${fileCheck(r)}${r.fileSavingsAED ? ` · savings ${fmtAED(r.fileSavingsAED)}` : ''} · planned: ${r.planned}`;
+    case 'productivity': return `${r.dayType} · ${r.cases} cases${fileCheck(r)}${r.fileSmo ? ` · ${r.fileSmo} SMO` : ''}${r.fileSavingsAED ? ` · savings ${fmtAED(r.fileSavingsAED)}` : ''} · planned: ${r.planned}`;
     case 'savings': return `${esc(r.claimId)} · ${fxOf(r.country).currency} ${nf1.format(r.amount)} (AED ${nf0.format(toAED(r))}) · ${esc(r.country || 'UAE')}`;
     case 'smo': return `${esc(r.claimId)} · ${esc(r.specialty)} · ${r.outcome}`;
     case 'quality': return `${esc(r.claimId)} · ${r.type} · QA ${r.score}% · ${r.status}`;
@@ -4949,7 +4960,7 @@ document.addEventListener('click', (e) => {
       const reason = el.dataset.action === 'reject' ? ($('#reason-' + r.id)?.value.trim() || '') : '';
       const patch = { approval: el.dataset.action === 'approve' ? 'approved' : 'rejected', reviewedBy: SESSION.name, reviewedAt: isoDate(new Date()), reason };
       const prev = { approval: r.approval, reviewedBy: r.reviewedBy, reviewedAt: r.reviewedAt, reason: r.reason };
-      const linked = el.dataset.log === 'productivity' ? linkedSavings(r.id) : [];
+      const linked = el.dataset.log === 'productivity' ? linkedRows(r.id) : [];
       const prevLinked = linked.map(x => ({ x, approval: x.approval }));
       Object.assign(r, patch); linked.forEach(x => Object.assign(x, patch)); save(); render();
       persist(linked.length ? FB.updateMany([r.id, ...linked.map(x => x.id)], patch) : FB.updateEntry(r.id, patch), () => { Object.assign(r, prev); prevLinked.forEach(q => { q.x.approval = q.approval; }); }).then(ok => ok && toast(patch.approval === 'approved' ? 'Approved' : 'Rejected', patch.approval === 'approved' ? 'success' : 'warn'));
@@ -4958,7 +4969,7 @@ document.addEventListener('click', (e) => {
     case 'approve-all': {
       if (!isReviewer()) break;
       const top = pendingAll().filter(({ r }) => !S.ui.apprWho || r.memberId === S.ui.apprWho);
-      const items = top.map(x => x.r).concat(...top.filter(x => x.log === 'productivity').map(x => linkedSavings(x.r.id).filter(y => approvalOf(y) === 'pending')));
+      const items = top.map(x => x.r).concat(...top.filter(x => x.log === 'productivity').map(x => linkedRows(x.r.id).filter(y => approvalOf(y) === 'pending')));
       if (!items.length || !armed(el)) break;
       const patch = { approval: 'approved', reviewedBy: SESSION.name, reviewedAt: isoDate(new Date()), reason: '' };
       items.forEach(r => Object.assign(r, patch)); save(); render();
@@ -4978,12 +4989,13 @@ document.addEventListener('click', (e) => {
     case 'delete-row': {
       const log = el.dataset.log; const arr = S.logs[log]; const idx = arr.findIndex(x => x.id === el.dataset.id);
       if (idx < 0 || !canDelete(arr[idx])) break;
-      if (log === 'productivity' && (arr[idx].fileName || linkedSavings(arr[idx].id).length)) {
+      if (log === 'productivity' && (arr[idx].fileName || linkedRows(arr[idx].id).length)) {
         // A day with a sheet: also removes the sheet and the savings it added. No undo.
         if (!armed(el)) break;
-        const [removed] = arr.splice(idx, 1); const linked = linkedSavings(removed.id);
-        S.logs.savings = S.logs.savings.filter(x => x.source !== removed.id); save(); render();
-        persist(FB.deleteDay(removed.id, linked.map(x => x.id)), () => { arr.splice(idx, 0, removed); S.logs.savings.push(...linked); }).then(ok => ok && toast(`Deleted the day, its sheet${linked.length ? ` and ${linked.length} savings` : ''}`, 'warn'));
+        const [removed] = arr.splice(idx, 1); const linked = linkedRows(removed.id);
+        const prevSav = S.logs.savings, prevSmo = S.logs.smo;
+        S.logs.savings = S.logs.savings.filter(x => x.source !== removed.id); S.logs.smo = S.logs.smo.filter(x => x.source !== removed.id); save(); render();
+        persist(FB.deleteDay(removed.id, linked.map(x => x.id)), () => { arr.splice(idx, 0, removed); S.logs.savings = prevSav; S.logs.smo = prevSmo; }).then(ok => ok && toast(`Deleted the day, its sheet${linked.length ? ` and ${linked.length} savings/SMO rows` : ''}`, 'warn'));
         break;
       }
       const [removed] = arr.splice(idx, 1); save(); render();
@@ -5062,12 +5074,21 @@ document.addEventListener('submit', (e) => {
       row.fileTotal = sheet.total;
       row.fileDecisions = sheet.decisions;
       row.fileSavingsAED = Math.round(sheet.savingsAED * 100) / 100;
+      row.fileSmo = sheet.smo.length;
     }
     const btn = form.querySelector('button:not([type=button])'); if (btn) btn.disabled = true;
-    const savingRows = sheet ? sheet.savings.map(x => ({ memberId: row.memberId, approval: row.approval, date: row.date, claimId: x.claimId, country: x.country, amount: x.amount, notes: x.notes || 'From daily sheet' })) : [];
+    const base = { memberId: row.memberId, approval: row.approval, date: row.date };
+    const extra = !sheet ? [] : [
+      ...sheet.savings.map(x => ['savings', { ...base, claimId: x.claimId, country: x.country, amount: x.amount, notes: x.notes || 'From daily sheet' }]),
+      ...sheet.smo.map(x => ['smo', { ...base, claimId: x.claimId, specialty: '', outcome: x.outcome, notes: x.notes || 'From daily sheet' }]),
+    ];
     const saving = sheet
-      ? FB.addDayWithSheet(toDoc(log, row), savingRows.map(x => toDoc('savings', x)), { uid: row.memberId, date: row.date, fileName: sheet.name.slice(0, 200), head: sheet.head, rows: sheet.rows.map(v => ({ v })), total: sheet.total })
-          .then(({ id, savingIds }) => { savingRows.forEach((x, i) => { x.id = savingIds[i]; x.source = id; S.logs.savings.push(x); }); S.logs.savings.sort((a, b) => a.date.localeCompare(b.date)); DAY_SHEET = null; return id; })
+      ? FB.addDayWithSheet(toDoc(log, row), extra.map(([l, x]) => toDoc(l, x)), { uid: row.memberId, date: row.date, fileName: sheet.name.slice(0, 200), head: sheet.head, rows: sheet.rows.map(v => ({ v })), total: sheet.total })
+          .then(({ id, savingIds }) => {
+            extra.forEach(([l, x], i) => { x.id = savingIds[i]; x.source = id; S.logs[l].push(x); });
+            ['savings', 'smo'].forEach(l => S.logs[l].sort((a, b) => a.date.localeCompare(b.date)));
+            DAY_SHEET = null; return id;
+          })
       : FB.addEntry(toDoc(log, row));
     saving.then(newId => {
       row.id = newId;
