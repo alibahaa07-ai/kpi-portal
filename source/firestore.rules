@@ -63,5 +63,17 @@ service cloud.firestore {
         || (isMember() && resource.data.uid == request.auth.uid
             && resource.data.get('approval', 'approved') != 'approved');
     }
+
+    // The daily productivity sheet saved with a Productivity entry (same id as the entry).
+    match /sheets/{id} {
+      function entryAfter() { return /databases/$(database)/documents/entries/$(id); }
+      allow read: if isReviewer() || (isMember() && resource.data.uid == request.auth.uid);
+      allow create: if isReviewer()
+        || (isMember() && request.resource.data.uid == request.auth.uid
+            && existsAfter(entryAfter()) && getAfter(entryAfter()).data.uid == request.auth.uid);
+      allow update: if isReviewer();
+      allow delete: if isReviewer()
+        || (isMember() && resource.data.uid == request.auth.uid && !existsAfter(entryAfter()));
+    }
   }
 }

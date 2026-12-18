@@ -11,7 +11,7 @@ import {
   collection, query, where, writeBatch, connectFirestoreEmulator,
 } from 'firebase/firestore';
 
-import { read as readWorkbook, utils as xlsxUtils } from 'xlsx';
+import { read as readWorkbook, writeFile as writeWorkbook, utils as xlsxUtils } from 'xlsx';
 
 let config, app, auth, db;
 
@@ -118,12 +118,44 @@ const FB = {
   readSheet(buffer) {
     const wb = readWorkbook(buffer, { type: 'array' });
     for (const name of wb.SheetNames) {
-      const rows = xlsxUtils.sheet_to_json(wb.Sheets[name], { header: 1, blankrows: false, defval: '', raw: false })
-        .map(r => r.map(v => String(v ?? '').trim()))
-        .filter(r => r.some(v => v !== ''));
+      // raw: dates stay Excel serial numbers and amounts stay numbers.
+      const rows = xlsxUtils.sheet_to_json(wb.Sheets[name], { header: 1, blankrows: false, defval: '', raw: true })
+        .map(r => r.map(v => typeof v === 'string' ? v.trim() : v))
+        .filter(r => r.some(v => v !== '' && v != null));
       if (rows.length) return { sheet: name, rows };
     }
     return { sheet: wb.SheetNames[0] || '', rows: [] };
+  },
+
+  downloadSheet(aoa, fileName) {
+    const wb = xlsxUtils.book_new();
+    xlsxUtils.book_append_sheet(wb, xlsxUtils.aoa_to_sheet(aoa), 'Sheet1');
+    writeWorkbook(wb, fileName);
+  },
+
+  // A Productivity entry, the Savings rows taken from its sheet and the sheet itself, saved together.
+  // The sheet is stored under the entry's id in 'sheets' and read only when someone opens it.
+  async addDayWithSheet(entry, savings, sheet) {
+    const b = writeBatch(db);
+    const ref = doc(collection(db, 'entries'));
+    b.set(ref, entry);
+    const savingIds = savings.map(sv => { const r = doc(collection(db, 'entries')); b.set(r, { ...sv, source: ref.id }); return r.id; });
+    b.set(doc(db, 'sheets', ref.id), sheet);
+    await b.commit();
+    return { id: ref.id, savingIds };
+  },
+  async getSheet(id) {
+    const s = await getDoc(doc(db, 'sheets', id));
+    if (!s.exists()) return null;
+    const d = s.data();
+    return { ...d, rows: (d.rows || []).map(r => r.v || []) };
+  },
+  async deleteDay(id, savingIds) {
+    const b = writeBatch(db);
+    savingIds.forEach(x => b.delete(doc(db, 'entries', x)));
+    b.delete(doc(db, 'sheets', id));
+    b.delete(doc(db, 'entries', id));
+    await b.commit();
   },
 
   async importEntries(rows, onProgress) {
