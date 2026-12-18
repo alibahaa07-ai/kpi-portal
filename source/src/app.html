@@ -1200,7 +1200,7 @@ function parseDaySheet(name, rows) {
     if (amt > 0) {
       const reg = cellText(get(r, 'region')); const key = regionKey(reg);
       if (!key) unknownRegions.add(reg);
-      savings.push({ claimId: cellText(get(r, 'claim')), country: key || 'UAE', amount: amt, notes: cellText(get(r, 'comments')).slice(0, 300) });
+      savings.push({ claimId: cellText(get(r, 'claim')), country: key || 'UAE', region: reg, decision: cellText(get(r, 'decision')), amount: amt, notes: cellText(get(r, 'comments')).slice(0, 300) });
     }
   });
   const approved = Object.entries(decisions).filter(([k]) => /^approv/i.test(k)).reduce((a, [, n]) => a + n, 0);
@@ -1334,7 +1334,10 @@ const LOGS = {
   },
   savings: {
     title: 'Savings Tracker', icon: 'coins',
-    subtitle: () => S.ui.lang === 'ar' ? 'سجل الوفورات بالعملة المحلية؛ يتم التحويل إلى الدرهم تلقائيًا حسب أسعار الصرف في الإعدادات.' : 'Log each saving in local currency — converted to AED automatically using the FX rates in Settings.',
+    // Savings come from the daily sheets; only the Owner and Team Leaders can add one by hand (for corrections).
+    canAdd: () => isLeader(),
+    top: (id) => savingsProgress(id),
+    subtitle: () => 'Every saving from the daily productivity sheets, collected for the whole month and converted to AED with the rates in Settings.',
     fields: [
       { name: 'date', label: 'Date', type: 'date' },
       { name: 'claimId', label: 'Claim ID', type: 'text', placeholder: 'CLM-000000' },
@@ -1456,6 +1459,58 @@ function defaultDate() {
   if (today.getFullYear() === y && today.getMonth() === m) return isoDate(today);
   return `${y}-${pad(m + 1)}-01`;
 }
+// Working days (Sun–Thu) from the given day to the end of its month, that day included.
+function workdaysLeft(y, m, fromDay) {
+  let n = 0; const last = new Date(y, m + 1, 0).getDate();
+  for (let d = fromDay; d <= last; d++) { const w = new Date(y, m, d).getDay(); if (w !== 5 && w !== 6) n++; }
+  return n;
+}
+// Savings Tracker header: this month's savings against the monthly target, and what is left.
+function savingsProgress(id) {
+  const y = S.ui.year, m = S.ui.month;
+  const all = S.logs.savings.filter(r => r.memberId === id && inMonth(r, m, null));
+  const done = sum(all.filter(r => approvalOf(r) === 'approved'), toAED);
+  const waiting = sum(all.filter(r => approvalOf(r) === 'pending'), toAED);
+  const target = +S.settings.monthlySavingsTarget || 0;
+  const left = Math.max(0, target - done);
+  const pct = target ? done / target : null;
+  const now = new Date();
+  const thisMonth = now.getFullYear() === y && now.getMonth() === m;
+  const future = new Date(y, m, 1) > now;
+  const days = thisMonth ? workdaysLeft(y, m, now.getDate()) : future ? workdays(y, m) : 0;
+  const st = statusOf(pct);
+  const tile = (label, value, sub, cls = '') => `<div class="p-4 rounded-xl border border-slate-200 dark:border-slate-800"><p class="text-xs font-semibold uppercase tracking-wider text-slate-500">${label}</p><p class="mt-1 text-2xl font-bold tabnum ${cls}">${value}</p>${sub ? `<p class="mt-0.5 text-xs text-slate-500">${sub}</p>` : ''}</div>`;
+  const exportBtns = `<button type="button" data-action="export-savings" data-scope="me" class="${BTN_O} h-9">${ic('download', 'w-4 h-4')}Export month (Excel)</button>
+    ${isReviewer() ? `<button type="button" data-action="export-savings" data-scope="team" class="${BTN_O} h-9">${ic('download', 'w-4 h-4')}Export team month (Excel)</button>` : ''}`;
+  return `<div class="${CARD} p-5 mb-6">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <h2 class="font-semibold text-navy dark:text-white">Savings this month · ${monthName(m)} ${y}</h2>
+      <div class="flex flex-wrap gap-2">${exportBtns}</div>
+    </div>
+    <div class="mt-4 grid grid-cols-2 lg:grid-cols-4 gap-3">
+      ${tile('Achieved (approved)', fmtAED(done), `${all.filter(r => approvalOf(r) === 'approved').length} cases · ${pct == null ? '—' : fmtPct(pct)} of target`, STATUS[st].text)}
+      ${tile('Monthly target', fmtAED(target), '')}
+      ${tile('Left to reach target', left ? fmtAED(left) : 'Done 🎉', left && days ? `≈ ${fmtAED(left / days)} per working day · ${days} day${days === 1 ? '' : 's'} left` : '', left ? 'text-navy dark:text-white' : 'text-emerald-600 dark:text-emerald-400')}
+      ${tile('Waiting approval', fmtAED(waiting), waiting ? 'Counts once the day is approved' : 'Nothing waiting', waiting ? 'text-amber-600 dark:text-amber-400' : 'text-slate-400')}
+    </div>
+    <div class="mt-4 h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"><div class="h-full ${STATUS[st].bar || 'bg-emerald-500'}" style="width:${Math.min(100, (pct || 0) * 100)}%"></div></div>
+  </div>`;
+}
+// Savings of one month as an Excel sheet, to compare with the main claims system.
+function exportSavings(scope) {
+  const y = S.ui.year, m = S.ui.month;
+  const people = scope === 'team' ? S.team : [S.users.find(u => u.id === activeId()) || memberById(activeId())].filter(Boolean);
+  const name = (id) => (S.users.find(u => u.id === id) || S.team.find(u => u.id === id) || {}).name || '';
+  const rows = S.logs.savings.filter(r => people.some(p => p.id === r.memberId) && inMonth(r, m, null)).sort((a, b) => a.date.localeCompare(b.date) || name(a.memberId).localeCompare(name(b.memberId)));
+  const aoa = [['Date', 'User', 'ASOP #', 'Region', 'Decision', 'Currency', 'Savings (local)', 'Rate to AED', 'Savings (AED)', 'Approval', 'Source', 'Comments']];
+  rows.forEach(r => { const fx = fxOf(r.country); aoa.push([r.date, name(r.memberId), r.claimId, r.region || r.country || 'UAE', r.decision || '', fx.currency, +r.amount || 0, fx.rate, Math.round(toAED(r) * 100) / 100, approvalOf(r), r.source ? 'Daily sheet' : 'Manual', r.notes === 'From daily sheet' ? '' : (r.notes || '')]); });
+  aoa.push([]);
+  aoa.push(['Total (approved)', '', '', '', '', '', '', '', Math.round(sum(rows.filter(r => approvalOf(r) === 'approved'), toAED) * 100) / 100]);
+  aoa.push(['Total (all)', '', '', '', '', '', '', '', Math.round(sum(rows, toAED) * 100) / 100]);
+  const who = scope === 'team' ? 'Team' : (people[0]?.name || 'Savings').replace(/[^A-Za-z0-9 _-]+/g, '');
+  FB.downloadSheet(aoa, `Savings ${who} ${MONTHS_EN[m]} ${y}.xlsx`);
+  toast(`Exported ${rows.length} savings row${rows.length === 1 ? '' : 's'}`, 'success');
+}
 function viewLog(key) {
   const L = LOGS[key]; const id = activeId(); const mem = memberById(id); const m = S.ui.month;
   const c = calc(id, m, curDay());
@@ -1475,14 +1530,16 @@ function viewLog(key) {
   ${pageHeader(`<span class="inline-flex items-center gap-2.5"><span class="w-9 h-9 rounded-lg bg-brandteal/10 text-brandteal flex items-center justify-center">${ic(L.icon, 'w-5 h-5')}</span>${t(L.title)}</span>`, L.subtitle(), memberPicker() + monthPill())}
   <div class="flex flex-wrap gap-2 mb-4">${L.summary(c).join('')}${(() => { const n = rows.filter(r => approvalOf(r) === 'pending').length; return n ? badge('amber', `${n} pending approval`) : ''; })()}</div>
   ${!isReviewer() ? `<p class="-mt-2 mb-4 text-xs text-slate-500 dark:text-slate-400">New entries wait for approval by a Senior or Team Leader and count toward your score once approved.</p>` : ''}
-  <form data-form="log" data-log="${key}" class="${CARD} p-4 sm:p-5 mb-6">
+  ${L.top ? L.top(id) : ''}
+  ${L.canAdd && !L.canAdd() ? '' : `<form data-form="log" data-log="${key}" class="${CARD} p-4 sm:p-5 mb-6">
     <p class="text-xs font-semibold uppercase tracking-wider text-brandteal mb-3">${t('Quick Add')}</p>
     <div class="grid sm:grid-cols-2 ${gridCls} gap-3 items-end">
       ${fields.map(field).join('')}${preview}
       <button class="${BTN_P}">${ic('plus')}${t('Add entry')}</button>
     </div>
     ${key === 'productivity' && needsFile(PROD_DAY_TYPE) ? daySheetBox() : ''}
-  </form>
+    ${key === 'savings' ? '<p class="mt-3 text-xs text-slate-500 dark:text-slate-400">Savings normally come in automatically from the daily productivity sheets. Add one here only to correct something.</p>' : ''}
+  </form>`}
   <div class="${CARD} overflow-hidden">
     <div class="overflow-x-auto thin-scroll max-h-[34rem] overflow-y-auto">
       <table class="min-w-full text-sm">
@@ -1713,6 +1770,7 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'claims-clear': DAY_SHEET = null; renderKeepForm(); break;
+    case 'export-savings': exportSavings(el.dataset.scope); break;
     case 'view-sheet': { const r = S.logs.productivity.find(x => x.id === el.dataset.id); if (r) openDaySheet(r); break; }
     case 'sheet-download': {
       if (!OPEN_SHEET) break;
@@ -1899,7 +1957,7 @@ document.addEventListener('submit', (e) => {
     const btn = form.querySelector('button:not([type=button])'); if (btn) btn.disabled = true;
     const base = { memberId: row.memberId, approval: row.approval, date: row.date };
     const extra = !sheet ? [] : [
-      ...sheet.savings.map(x => ['savings', { ...base, claimId: x.claimId, country: x.country, amount: x.amount, notes: x.notes || 'From daily sheet' }]),
+      ...sheet.savings.map(x => ['savings', { ...base, claimId: x.claimId, country: x.country, region: x.region, decision: x.decision, amount: x.amount, notes: x.notes || 'From daily sheet' }]),
       ...sheet.smo.map(x => ['smo', { ...base, claimId: x.claimId, specialty: '', outcome: x.outcome, notes: x.notes || 'From daily sheet' }]),
     ];
     const saving = sheet
