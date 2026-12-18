@@ -1,0 +1,41 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function userDoc() { return /databases/$(database)/documents/users/$(request.auth.uid); }
+    function isMember() { return signedIn() && exists(userDoc()); }
+    function isLeader() { return isMember() && get(userDoc()).data.role == 'leader'; }
+
+    // Marks that the first team leader (admin) has been set up. Can be created once, never changed.
+    match /config/admin {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // Profiles: everyone reads their own; team leaders read and manage all.
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isLeader());
+      allow create: if isLeader()
+        || (signedIn() && request.auth.uid == uid
+            && request.resource.data.role == 'leader'
+            && !exists(/databases/$(database)/documents/config/admin)
+            && getAfter(/databases/$(database)/documents/config/admin).data.uid == request.auth.uid);
+      allow update, delete: if isLeader();
+    }
+
+    match /settings/{id} {
+      allow read: if isMember();
+      allow write: if isLeader();
+    }
+
+    // Log entries: a specialist only ever touches rows carrying their own uid.
+    match /entries/{id} {
+      allow read: if isLeader() || (isMember() && resource.data.uid == request.auth.uid);
+      allow create: if isLeader() || (isMember() && request.resource.data.uid == request.auth.uid);
+      allow update: if isLeader()
+        || (isMember() && resource.data.uid == request.auth.uid && request.resource.data.uid == request.auth.uid);
+      allow delete: if isLeader() || (isMember() && resource.data.uid == request.auth.uid);
+    }
+  }
+}

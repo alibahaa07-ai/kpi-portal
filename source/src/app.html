@@ -1,0 +1,1530 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NEXtCARE Performance &amp; KPI Scorecard Portal</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans+Arabic:wght@400;500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>/*__TAILWIND__*/</style>
+</head>
+<body class="bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100 font-sans antialiased">
+<div id="app"></div>
+<noscript>This portal needs JavaScript.</noscript>
+<div id="modal"></div>
+<div id="toasts" class="fixed bottom-4 end-4 z-[70] flex flex-col gap-2 w-[min(92vw,380px)] pointer-events-none"></div>
+<script src="config.js"></script>
+<script>/*__FIREBASE__*/</script>
+<script>
+(() => {
+'use strict';
+
+/* ============================================================
+   CONSTANTS & DEFAULTS
+   ============================================================ */
+const LS_KEY = 'nextcare-kpi-portal-v1';
+const SESSION_KEY = 'nextcare-kpi-session-v1';
+
+const DEFAULT_SETTINGS = {
+  year: 2027,
+  dailyProductivityTarget: 55,
+  halfDayFactor: 0.5,
+  monthlySavingsTarget: 400000,
+  monthlySmoTarget: 6,
+  monthlyLearningTarget: 4,
+  unplannedPenalty: 0.10,
+  greenThreshold: 0.90,
+  yellowThreshold: 0.75,
+  weights: { productivity: 0.30, savings: 0.25, smo: 0.10, quality: 0.20, followups: 0.05, schedule: 0.05, learning: 0.05 },
+  fxRates: {
+    'UAE': { currency: 'AED', rate: 1.0 },
+    'Oman': { currency: 'OMR', rate: 9.55 },
+    'Qatar': { currency: 'QAR', rate: 1.01 },
+    'Saudi Arabia': { currency: 'SAR', rate: 0.98 },
+    'Kuwait': { currency: 'KWD', rate: 11.95 },
+    'Bahrain': { currency: 'BHD', rate: 9.74 },
+    'Other': { currency: 'USD', rate: 3.6725 },
+  },
+};
+const MARKETS = ['UAE', 'Oman', 'Qatar', 'Saudi Arabia', 'Kuwait'];
+const KPI_DEFS = [
+  { key: 'productivity', label: 'Productivity' },
+  { key: 'savings', label: 'Savings' },
+  { key: 'smo', label: 'SMO cases' },
+  { key: 'quality', label: 'Quality' },
+  { key: 'followups', label: 'Follow ups' },
+  { key: 'schedule', label: 'Schedule adherence' },
+  { key: 'learning', label: 'Learning hours' },
+];
+const DAY_TYPES = ['Work', 'Half Day', 'Off', 'Unpaid Leave', 'Annual Leave'];
+const MONTHS_EN = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
+const MONTHS_AR = ['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
+const DAYS_EN = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+const DAYS_AR = ['الأحد','الاثنين','الثلاثاء','الأربعاء','الخميس','الجمعة','السبت'];
+
+/* ============================================================
+   I18N  (English text is the key; Arabic falls back to English)
+   ============================================================ */
+const AR = {
+  'Internal Operations & Performance Suite': 'منصة العمليات والأداء الداخلية',
+  'NEXtCARE Performance & KPI Scorecard Portal': 'بوابة NEXtCARE للأداء وبطاقة مؤشرات الأداء الرئيسية',
+  'One workspace for daily productivity, savings, SMO, quality disputes and follow-ups, rolled up into a weighted monthly scorecard.': 'مساحة عمل واحدة للإنتاجية اليومية والوفورات والرأي الطبي الثاني ونزاعات الجودة والمتابعات، مجمعة في بطاقة أداء شهرية موزونة.',
+  'Automated KPI Engine': 'محرك مؤشرات أداء آلي',
+  'Weighted, prorated monthly scores across 7 KPIs with live status thresholds.': 'درجات شهرية موزونة ومتناسبة عبر 7 مؤشرات مع حدود حالة مباشرة.',
+  'Multi-Country FX Savings': 'وفورات متعددة الدول والعملات',
+  'Savings logged in local currency and converted to AED automatically.': 'تُسجل الوفورات بالعملة المحلية وتُحوّل إلى الدرهم تلقائيًا.',
+  'Internal Employee Tool • Authorized NEXtCARE Personnel Only • © 2027 NEXtCARE': 'أداة داخلية للموظفين • لموظفي NEXtCARE المصرح لهم فقط • © 2027 NEXtCARE',
+  'Welcome back': 'مرحبًا بعودتك',
+  'Sign in with the email and password your team leader gave you.': 'سجّل الدخول بالبريد الإلكتروني وكلمة المرور التي أعطاها لك قائد الفريق.',
+  'Email or password is incorrect.': 'البريد الإلكتروني أو كلمة المرور غير صحيحة.',
+  'Too many attempts. Please wait a few minutes and try again.': 'محاولات كثيرة. انتظر بضع دقائق ثم حاول مرة أخرى.',
+  'Please enter your email and password.': 'يرجى إدخال البريد الإلكتروني وكلمة المرور.',
+  'Signing in…': 'جارٍ تسجيل الدخول…',
+  'Loading your scorecard…': 'جارٍ تحميل بطاقة الأداء…',
+  'No access yet': 'لا يوجد وصول بعد',
+  'Your login works, but your team leader has not given this account access to the portal yet.': 'تسجيل الدخول صحيح، لكن قائد الفريق لم يمنح هذا الحساب صلاحية الوصول إلى البوابة بعد.',
+  'First-time setup': 'الإعداد لأول مرة',
+  'No team leader exists yet. Make this account the portal admin (team leader). This can only be done once.': 'لا يوجد قائد فريق بعد. اجعل هذا الحساب مسؤول البوابة (قائد الفريق). يمكن تنفيذ ذلك مرة واحدة فقط.',
+  'Set me up as team leader': 'اجعلني قائد الفريق',
+  'Your name': 'اسمك',
+  'Portal not connected': 'البوابة غير متصلة',
+  'Something went wrong': 'حدث خطأ ما',
+  'Try again': 'حاول مرة أخرى',
+  'Temporary password': 'كلمة مرور مؤقتة',
+  'Generate': 'توليد',
+  'At least 6 characters. Give it to the person with their email.': '6 أحرف على الأقل. أعطها للشخص مع بريده الإلكتروني.',
+  'Remove access': 'إزالة الوصول',
+  'Click again to confirm': 'انقر مرة أخرى للتأكيد',
+  'Load sample data': 'تحميل بيانات تجريبية',
+  'Add your first team member to start.': 'أضف أول عضو في الفريق للبدء.',
+  'Account created': 'تم إنشاء الحساب',
+  'Saving…': 'جارٍ الحفظ…',
+  'Could not save. Check your connection and try again.': 'تعذر الحفظ. تحقق من الاتصال وحاول مرة أخرى.',
+  'This email already has an account.': 'هذا البريد لديه حساب بالفعل.',
+  'Password must be at least 6 characters.': 'يجب أن تكون كلمة المرور 6 أحرف على الأقل.',
+  'Enter your email first, then click "Forgot password?".': 'أدخل بريدك الإلكتروني أولاً ثم انقر "نسيت كلمة المرور؟".',
+  'If this email has an account, a reset link was sent to it.': 'إذا كان لهذا البريد حساب، فقد أُرسل إليه رابط إعادة التعيين.',
+  'Sign in with your corporate credentials to open your scorecard.': 'سجّل الدخول ببيانات الشركة لفتح بطاقة الأداء الخاصة بك.',
+  'Corporate Email / Employee ID': 'البريد المؤسسي / الرقم الوظيفي',
+  'Password': 'كلمة المرور',
+  'Show': 'إظهار', 'Hide': 'إخفاء',
+  'Forgot password?': 'نسيت كلمة المرور؟',
+  'Remember session': 'تذكر الجلسة',
+  'Role': 'الدور',
+  'Team Leader': 'قائد الفريق',
+  'Claims Specialist': 'أخصائي مطالبات',
+  'Sign In to Portal': 'تسجيل الدخول إلى البوابة',
+  'Sign in with Corporate SSO': 'الدخول عبر الدخول الموحد للشركة',
+  'or': 'أو',
+  'KPI Scorecard & Operations Tracker': 'بطاقة الأداء ومتتبع العمليات',
+  'Performance & Summary': 'الأداء والملخص',
+  'Daily & Case Logs': 'السجلات اليومية والحالات',
+  'Configuration': 'الإعدادات',
+  'Team Leader Sheet': 'ورقة قائد الفريق',
+  'Dashboard': 'لوحة المعلومات',
+  'Monthly Overview': 'النظرة الشهرية',
+  'Productivity': 'الإنتاجية',
+  'Savings Tracker': 'متتبع الوفورات',
+  'SMO Cases': 'حالات الرأي الطبي الثاني',
+  'Quality & Disputes': 'الجودة والنزاعات',
+  'Follow Ups (CC IP FU)': 'المتابعات (CC IP FU)',
+  'Follow Ups': 'المتابعات',
+  'Learning Hours': 'ساعات التعلم',
+  'System Issues': 'مشاكل النظام',
+  'Settings & Targets': 'الإعدادات والأهداف',
+  'Export Scorecard CSV': 'تصدير بطاقة الأداء CSV',
+  'Sign out': 'تسجيل الخروج',
+  'Team Overview': 'نظرة عامة على الفريق',
+  'Market': 'السوق', 'All Markets': 'كل الأسواق',
+  'Status': 'الحالة', 'All': 'الكل',
+  'On track': 'على المسار', 'Watch': 'مراقبة', 'Behind': 'متأخر', 'No data': 'لا بيانات',
+  '+ Add Team Member': '+ إضافة عضو',
+  'Team Average Score': 'متوسط درجة الفريق',
+  'Total Team Savings': 'إجمالي وفورات الفريق',
+  'Team Productivity & SMO': 'إنتاجية الفريق والرأي الطبي الثاني',
+  'Quality & Disputes ': 'الجودة والنزاعات',
+  'Specialist': 'الأخصائي',
+  'Savings (AED)': 'الوفورات (درهم)',
+  'SMO': 'رأي ثانٍ',
+  'Quality %': 'الجودة %',
+  'Leakage': 'تسرب مالي',
+  'Disputes (>5d)': 'نزاعات (>5 أيام)',
+  'Follow-up %': 'المتابعة %',
+  'Unplanned Days': 'أيام غير مخطط لها',
+  'Learning': 'التعلم',
+  'Total Score': 'الدرجة الكلية',
+  'Inspect Sheet': 'فحص الورقة',
+  'Search specialist…': 'ابحث عن أخصائي…',
+  'Team Escalations & Quality Alerts': 'تصعيدات الفريق وتنبيهات الجودة',
+  'Specialist Score Comparison': 'مقارنة درجات الأخصائيين',
+  'No escalations this month. 🎉': 'لا توجد تصعيدات هذا الشهر 🎉',
+  'KPI Scorecard Dashboard': 'لوحة بطاقة مؤشرات الأداء',
+  'Total Monthly Score': 'الدرجة الشهرية الكلية',
+  'YTD Average Score': 'متوسط الدرجة منذ بداية العام',
+  'Savings vs Target': 'الوفورات مقابل الهدف',
+  'Quality (Avg QA %)': 'الجودة (متوسط QA %)',
+  'KPI': 'المؤشر', 'Weight': 'الوزن', 'Actual': 'الفعلي', 'Target': 'الهدف', 'Achievement %': 'نسبة الإنجاز', 'Points': 'النقاط',
+  'TOTAL SCORE (Prorated on Active KPIs)': 'الدرجة الكلية (متناسبة مع المؤشرات النشطة)',
+  'Quality & System Detail (Selected Month)': 'تفاصيل الجودة والنظام (الشهر المحدد)',
+  'Financial leakage cases': 'حالات التسرب المالي',
+  'IT incidents': 'حوادث تقنية المعلومات',
+  'Data changed by another user': 'بيانات غيّرها مستخدم آخر',
+  'Minutes lost to system issues': 'دقائق ضائعة بسبب مشاكل النظام',
+  'Monthly Score Trajectory': 'مسار الدرجة الشهرية',
+  'Click a bar to jump to that month.': 'انقر على عمود للانتقال إلى ذلك الشهر.',
+  'Savings Tracker ': 'متتبع الوفورات',
+  'SMO cases': 'حالات الرأي الثاني', 'Quality': 'الجودة', 'Follow ups': 'المتابعات', 'Schedule adherence': 'الالتزام بالجدول', 'Learning hours': 'ساعات التعلم', 'Savings': 'الوفورات',
+  'Quick Add': 'إضافة سريعة', 'Add entry': 'إضافة', 'Delete': 'حذف', 'Date': 'التاريخ', 'Day': 'اليوم', 'Notes': 'ملاحظات',
+  'Day Type': 'نوع اليوم', 'Planned in advance?': 'مخطط مسبقًا؟', 'Cases Done': 'الحالات المنجزة', 'Target Cases': 'الحالات المستهدفة',
+  'Work': 'عمل', 'Half Day': 'نصف يوم', 'Off': 'إجازة أسبوعية', 'Unpaid Leave': 'إجازة غير مدفوعة', 'Annual Leave': 'إجازة سنوية',
+  'Yes': 'نعم', 'No': 'لا',
+  'Claim ID': 'رقم المطالبة', 'Country': 'الدولة', 'Amount (Local)': 'المبلغ (محلي)', 'Currency': 'العملة', 'Rate to AED': 'السعر إلى الدرهم', 'Converted (AED)': 'المحوّل (درهم)',
+  'Specialty': 'التخصص', 'Outcome': 'النتيجة', 'Approved': 'موافق', 'Modified': 'معدل', 'Rejected': 'مرفوض',
+  'Type': 'النوع', 'Normal': 'عادي', 'Financial Leakage': 'تسرب مالي', 'QA Score %': 'درجة الجودة %', 'Final': 'نهائي', 'Under Discussion': 'قيد النقاش', 'Days Open': 'أيام مفتوحة', 'Comment': 'تعليق',
+  'Task Ref': 'مرجع المهمة', 'Done': 'منجز', 'Missed': 'فائت',
+  'Category': 'الفئة', 'Hours': 'الساعات', 'Topic': 'الموضوع', 'Biweekly Meeting': 'اجتماع نصف شهري', 'UAE Tuesday Meeting': 'اجتماع الثلاثاء (الإمارات)', 'Other': 'أخرى',
+  'Issue Type': 'نوع المشكلة', 'IT Incident': 'حادث تقنية معلومات', 'Minutes Lost': 'الدقائق الضائعة', 'Description': 'الوصف',
+  'No entries for this month yet.': 'لا توجد إدخالات لهذا الشهر بعد.',
+  'Viewing': 'عرض',
+  'Targets': 'الأهداف', 'KPI Weights': 'أوزان المؤشرات', 'FX Rates to AED': 'أسعار الصرف إلى الدرهم',
+  'Daily productivity target (cases/day)': 'هدف الإنتاجية اليومي (حالة/يوم)',
+  'Half-day factor': 'معامل نصف اليوم',
+  'Monthly savings target (AED)': 'هدف الوفورات الشهري (درهم)',
+  'Monthly SMO target (cases)': 'هدف الرأي الثاني الشهري (حالات)',
+  'Monthly learning target (hours)': 'هدف التعلم الشهري (ساعات)',
+  'Unplanned penalty (% per day)': 'غرامة عدم التخطيط (% لكل يوم)',
+  'Green threshold (%)': 'حد الأخضر (%)',
+  'Yellow threshold (%)': 'حد الأصفر (%)',
+  'Weights sum': 'مجموع الأوزان',
+  'Restore default settings': 'استعادة الإعدادات الافتراضية',
+  'Reset sample data': 'إعادة تعيين البيانات التجريبية',
+  'Settings saved': 'تم حفظ الإعدادات',
+  'Entry added': 'تمت الإضافة', 'Entry deleted': 'تم الحذف', 'Undo': 'تراجع',
+  'Team member added': 'تمت إضافة عضو الفريق',
+  'Full name': 'الاسم الكامل', 'Email': 'البريد الإلكتروني', 'Cancel': 'إلغاء', 'Add member': 'إضافة عضو', 'Add Team Member': 'إضافة عضو فريق',
+  'Month': 'الشهر', 'Total': 'الإجمالي', 'YTD': 'منذ بداية العام',
+  'Signed out': 'تم تسجيل الخروج',
+  'My Scorecard': 'بطاقة الأداء الخاصة بي',
+  'cases': 'حالات', 'hours': 'ساعات', 'days': 'أيام',
+  'Unplanned': 'غير مخطط',
+  'open': 'مفتوح',
+  'Excluded from QA average': 'مستبعد من متوسط الجودة',
+  'Light mode': 'الوضع الفاتح', 'Dark mode': 'الوضع الداكن',
+  'Automatic 12-month roll-up of every KPI for the selected specialist.': 'تجميع تلقائي لكل المؤشرات على مدى 12 شهرًا للأخصائي المحدد.',
+};
+const t = (s) => (S && S.ui.lang === 'ar' && AR[s]) ? AR[s] : s;
+const monthName = (i, long) => S.ui.lang === 'ar' ? MONTHS_AR[i] : MONTHS_EN[i];
+
+/* ============================================================
+   UTILITIES
+   ============================================================ */
+const $ = (sel, root = document) => root.querySelector(sel);
+const esc = (v) => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const clone = (o) => JSON.parse(JSON.stringify(o));
+const sum = (arr, f) => arr.reduce((a, r) => a + (f ? f(r) : r), 0);
+const avg = (arr) => arr.length ? sum(arr) / arr.length : null;
+const pad = (n) => String(n).padStart(2, '0');
+const nf0 = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
+const nf1 = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
+const fmtPct = (v, d = 0) => v == null || isNaN(v) ? '—' : (v * 100).toFixed(d) + '%';
+const fmtAED = (v) => v == null ? '—' : 'AED ' + nf0.format(v);
+const fmtNum = (v) => v == null ? '—' : nf1.format(v);
+const parseDate = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
+const isoDate = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const fmtDate = (s) => { const d = parseDate(s); return `${pad(d.getDate())} ${monthName(d.getMonth())}`; };
+const dayName = (s) => (S.ui.lang === 'ar' ? DAYS_AR : DAYS_EN)[parseDate(s).getDay()];
+const uid = () => 'r' + Math.random().toString(36).slice(2, 10);
+const initials = (name) => name.split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0].toUpperCase()).join('');
+function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+/* ============================================================
+   SAMPLE DATA (Jan–Mar 2027, 6 specialists)
+   ============================================================ */
+function seed(members, year) {
+  const rnd = mulberry32(year);
+  const pick = (a) => a[Math.floor(rnd() * a.length)];
+  const perfs = [0.98, 0.86, 1.03, 0.71, 0.93, 0.80];
+  const team = members.map((m, i) => ({ ...m, perf: perfs[i % perfs.length] }));
+  const logs = { productivity: [], savings: [], smo: [], quality: [], followups: [], learning: [], system: [] };
+  const st = DEFAULT_SETTINGS;
+  const specialties = ['Cardiology', 'Orthopedics', 'Oncology', 'Neurology', 'Gastroenterology', 'Urology', 'ENT'];
+  const claimId = () => 'CLM-' + (270000 + Math.floor(rnd() * 29999));
+  const randDay = (m) => { const max = new Date(year, m + 1, 0).getDate(); let d; do { d = new Date(year, m, 1 + Math.floor(rnd() * max)); } while (d.getDay() === 5 || d.getDay() === 6); return isoDate(d); };
+
+  team.forEach(mem => {
+    const p = mem.perf;
+    for (let m = 0; m < 3; m++) {
+      // Productivity (GCC working week: Sun–Thu)
+      const days = new Date(year, m + 1, 0).getDate();
+      for (let d = 1; d <= days; d++) {
+        const dt = new Date(year, m, d);
+        if (dt.getDay() === 5 || dt.getDay() === 6) continue;
+        const r = rnd();
+        const riskier = p < 0.85 ? 2 : 1;
+        let dayType = 'Work';
+        if (r < 0.035 * riskier) dayType = 'Half Day';
+        else if (r < 0.06 * riskier) dayType = 'Unpaid Leave';
+        else if (r < 0.06 * riskier + 0.03) dayType = 'Annual Leave';
+        let planned = 'Yes';
+        if (dayType === 'Half Day' || dayType === 'Unpaid Leave') planned = rnd() < 0.35 + p * 0.3 ? 'Yes' : 'No';
+        const factor = dayType === 'Work' ? 1 : dayType === 'Half Day' ? st.halfDayFactor : 0;
+        const cases = factor ? Math.round(st.dailyProductivityTarget * factor * p * (0.88 + rnd() * 0.24)) : 0;
+        logs.productivity.push({ id: uid(), memberId: mem.id, date: isoDate(dt), dayType, planned, cases, notes: '' });
+      }
+      // Savings
+      const n = 8 + Math.floor(rnd() * 6);
+      const totalAED = st.monthlySavingsTarget * p * (0.8 + rnd() * 0.3);
+      const parts = Array.from({ length: n }, () => 0.4 + rnd());
+      const ps = sum(parts);
+      parts.forEach(w => {
+        const country = rnd() < 0.75 ? mem.market : pick(Object.keys(st.fxRates));
+        const rate = st.fxRates[country].rate;
+        const local = Math.round((totalAED * w / ps) / rate / 10) * 10;
+        logs.savings.push({ id: uid(), memberId: mem.id, date: randDay(m), claimId: claimId(), country, amount: local, notes: pick(['Tariff correction', 'Duplicate billing', 'Non-covered item', 'Length of stay reduced', 'Package price applied', 'Unbundling corrected']) });
+      });
+      // SMO
+      const smoN = Math.max(1, Math.round(st.monthlySmoTarget * p * (0.8 + rnd() * 0.4)));
+      for (let i = 0; i < smoN; i++) logs.smo.push({ id: uid(), memberId: mem.id, date: randDay(m), claimId: claimId(), specialty: pick(specialties), outcome: pick(['Approved', 'Modified', 'Modified', 'Rejected']), notes: '' });
+      // Quality
+      const qn = 5 + Math.floor(rnd() * 3);
+      for (let i = 0; i < qn; i++) {
+        const leak = rnd() < (p < 0.85 ? 0.25 : 0.08);
+        let score = Math.round(Math.min(100, Math.max(55, p * 94 + (rnd() - 0.5) * 10 - (leak ? 15 : 0))));
+        const disputed = rnd() < 0.16;
+        logs.quality.push({ id: uid(), memberId: mem.id, date: randDay(m), claimId: claimId(), type: leak ? 'Financial Leakage' : 'Normal', score, status: disputed ? 'Under Discussion' : 'Final', comment: leak ? 'Overpayment identified in audit' : (disputed ? 'Specialist disputes auditor finding' : '') });
+      }
+      // Follow ups
+      const fn = 18 + Math.floor(rnd() * 8);
+      const missP = (1 - Math.min(p, 1)) * 0.6 + 0.02;
+      for (let i = 0; i < fn; i++) logs.followups.push({ id: uid(), memberId: mem.id, date: randDay(m), ref: 'CC IP FU-' + (1000 + Math.floor(rnd() * 8999)), status: rnd() < missP ? 'Missed' : 'Done', notes: '' });
+      // Learning
+      const bw = [new Date(year, m, 7), new Date(year, m, 21)];
+      bw.forEach(d => logs.learning.push({ id: uid(), memberId: mem.id, date: isoDate(d), category: 'Biweekly Meeting', hours: 1, topic: 'Claims policy updates' }));
+      if (mem.market === 'UAE' || rnd() < 0.5) {
+        const tue = []; for (let d = 1; d <= days; d++) { const x = new Date(year, m, d); if (x.getDay() === 2) tue.push(x); }
+        tue.slice(0, mem.market === 'UAE' ? 3 : 2).forEach(d => logs.learning.push({ id: uid(), memberId: mem.id, date: isoDate(d), category: 'UAE Tuesday Meeting', hours: 0.5, topic: 'Network & provider updates' }));
+      }
+      if (rnd() < p) logs.learning.push({ id: uid(), memberId: mem.id, date: randDay(m), category: 'Other', hours: 1.5, topic: pick(['ICD-10 coding refresher', 'Fraud, waste & abuse e-learning', 'DRG basics']) });
+      // System issues
+      const sn = Math.floor(rnd() * 4);
+      for (let i = 0; i < sn; i++) logs.system.push({ id: uid(), memberId: mem.id, date: randDay(m), type: rnd() < 0.6 ? 'IT Incident' : 'Data changed by another user', minutes: 10 + Math.floor(rnd() * 9) * 10, description: pick(['Claims system timeout', 'VPN disconnect', 'Claim reopened by another user', 'Slow document viewer', 'Benefit table edited concurrently']) });
+    }
+  });
+  Object.values(logs).forEach(a => a.sort((x, y) => x.date.localeCompare(y.date)));
+  return logs;
+}
+
+/* ============================================================
+   STATE & PERSISTENCE
+   ============================================================ */
+const UI_KEY = 'kpi-portal-ui-v1';
+const emptyLogs = () => ({ productivity: [], savings: [], smo: [], quality: [], followups: [], learning: [], system: [] });
+function defaultUi() {
+  const now = new Date();
+  return { lang: 'en', theme: window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+    month: now.getFullYear() === DEFAULT_SETTINGS.year ? now.getMonth() : 2, tab: 'team', activeMember: null, market: 'all', status: 'all', drawer: false, lastEmail: '' };
+}
+function loadUi() { try { return JSON.parse(localStorage.getItem(UI_KEY) || 'null') || {}; } catch (e) { return {}; } }
+let S = { settings: clone(DEFAULT_SETTINGS), team: [], logs: emptyLogs(), ui: { ...defaultUi(), ...loadUi(), drawer: false, lang: 'en' }, meId: null };
+let SESSION = null;       // { uid, name, email, role }
+let PHASE = 'loading';    // loading | noconfig | signin | claim | noaccess | error | app
+let PHASE_MSG = '';
+let CURRENT_USER = null;
+function save() {
+  _asOf = null;
+  try { localStorage.setItem(UI_KEY, JSON.stringify(S.ui)); } catch (e) {}
+}
+// Firestore document for a log row (id lives in the document path, memberId is stored as uid).
+function toDoc(log, r) { const { id, memberId, ...rest } = r; return { ...rest, uid: memberId, log }; }
+function errText(e) {
+  const c = (e && e.code) || '';
+  if (/invalid-credential|wrong-password|user-not-found|invalid-email|invalid-login/.test(c)) return t('Email or password is incorrect.');
+  if (/too-many-requests/.test(c)) return t('Too many attempts. Please wait a few minutes and try again.');
+  if (/email-already-in-use/.test(c)) return t('This email already has an account.');
+  if (/weak-password/.test(c)) return t('Password must be at least 6 characters.');
+  if (/permission-denied/.test(c)) return S.ui.lang === 'ar' ? 'ليست لديك صلاحية لهذا الإجراء.' : 'You do not have permission for this action.';
+  if (/network|unavailable/.test(c)) return S.ui.lang === 'ar' ? 'لا يوجد اتصال بالإنترنت.' : 'No internet connection. Please try again.';
+  return (e && e.message) || t('Something went wrong');
+}
+// Runs a Firestore write; on failure tells the user and undoes the local change.
+async function persist(promise, rollback) {
+  try { await promise; return true; }
+  catch (e) { console.error(e); toast(errText(e) || t('Could not save. Check your connection and try again.'), 'error'); if (rollback) { rollback(); save(); render(); } return false; }
+}
+async function reloadData(profile) {
+  const d = await FB.loadAll(profile);
+  S.team = d.team.map(u => ({ id: u.id, name: u.name || u.email, market: u.market || 'UAE', email: u.email || '' }));
+  S.settings = d.settings ? { ...clone(DEFAULT_SETTINGS), ...d.settings } : clone(DEFAULT_SETTINGS);
+  S.logs = emptyLogs();
+  d.entries.forEach(e => { const { log, uid, ...rest } = e; if (S.logs[log]) S.logs[log].push({ ...rest, memberId: uid }); });
+  Object.values(S.logs).forEach(a => a.sort((x, y) => x.date.localeCompare(y.date)));
+  S.meId = profile.id;
+  if (isLeader() && !S.team.find(m => m.id === S.ui.activeMember)) S.ui.activeMember = S.team[0]?.id || null;
+  if (!isLeader() && S.ui.tab === 'team') S.ui.tab = 'dashboard';
+  _asOf = null;
+}
+
+/* ============================================================
+   CALCULATION ENGINE
+   ============================================================ */
+let _asOf = null;
+// "As of" date for dispute ageing: today, or — when today is before the scorecard year — the latest logged date.
+function asOf() {
+  if (_asOf) return _asOf;
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  if (today.getFullYear() >= S.settings.year) return (_asOf = today);
+  let max = null;
+  Object.values(S.logs).forEach(a => a.forEach(r => { if (!max || r.date > max) max = r.date; }));
+  return (_asOf = max ? parseDate(max) : today);
+}
+const daysOpen = (r) => Math.max(0, Math.floor((asOf() - parseDate(r.date)) / 86400000));
+const isOverdue = (r) => r.status === 'Under Discussion' && daysOpen(r) > 5;
+const inMonth = (r, m) => +r.date.slice(0, 4) === S.settings.year && +r.date.slice(5, 7) - 1 === m;
+const rowsFor = (log, mid, m) => S.logs[log].filter(r => r.memberId === mid && inMonth(r, m));
+const dayFactor = (type) => type === 'Work' ? 1 : type === 'Half Day' ? S.settings.halfDayFactor : 0;
+const fxOf = (country) => S.settings.fxRates[country] || S.settings.fxRates['UAE'];
+const toAED = (r) => (+r.amount || 0) * (r.country ? fxOf(r.country).rate : 1);
+const isUnplanned = (r) => (r.dayType === 'Half Day' || r.dayType === 'Unpaid Leave') && r.planned === 'No';
+
+function statusOf(p) {
+  if (p == null || isNaN(p)) return 'none';
+  if (p >= S.settings.greenThreshold) return 'green';
+  if (p >= S.settings.yellowThreshold) return 'amber';
+  return 'red';
+}
+const STATUS = {
+  green: { label: 'On track', badge: 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300', bar: 'bg-emerald-500', text: 'text-emerald-600 dark:text-emerald-400' },
+  amber: { label: 'Watch', badge: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300', bar: 'bg-amber-500', text: 'text-amber-600 dark:text-amber-400' },
+  red: { label: 'Behind', badge: 'bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300', bar: 'bg-rose-500', text: 'text-rose-600 dark:text-rose-400' },
+  none: { label: 'No data', badge: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400', bar: 'bg-slate-300 dark:bg-slate-700', text: 'text-slate-500 dark:text-slate-400' },
+};
+
+function calc(mid, m) {
+  const st = S.settings;
+  const prod = rowsFor('productivity', mid, m);
+  const casesDone = sum(prod, r => +r.cases || 0);
+  const targetCases = sum(prod, r => st.dailyProductivityTarget * dayFactor(r.dayType));
+  const unplanned = prod.filter(isUnplanned).length;
+  const sav = rowsFor('savings', mid, m);
+  const savingsAED = sum(sav, toAED);
+  const smo = rowsFor('smo', mid, m);
+  const q = rowsFor('quality', mid, m);
+  const qIncl = q.filter(r => r.status !== 'Under Discussion');
+  const qa = qIncl.length ? avg(qIncl.map(r => +r.score || 0)) / 100 : null;
+  const leakage = q.filter(r => r.type === 'Financial Leakage').length;
+  const overdue = q.filter(isOverdue).length;
+  const underDiscussion = q.filter(r => r.status === 'Under Discussion').length;
+  const fu = rowsFor('followups', mid, m);
+  const fuDone = fu.filter(r => r.status === 'Done').length, fuMissed = fu.filter(r => r.status === 'Missed').length;
+  const learn = rowsFor('learning', mid, m);
+  const hours = sum(learn, r => +r.hours || 0);
+  const sys = rowsFor('system', mid, m);
+
+  const kpi = {
+    productivity: { actual: casesDone, target: targetCases, pct: targetCases > 0 ? casesDone / targetCases : null },
+    savings: { actual: savingsAED, target: st.monthlySavingsTarget, pct: sav.length && st.monthlySavingsTarget > 0 ? savingsAED / st.monthlySavingsTarget : null },
+    smo: { actual: smo.length, target: st.monthlySmoTarget, pct: smo.length && st.monthlySmoTarget > 0 ? smo.length / st.monthlySmoTarget : null },
+    quality: { actual: qa, target: 1, pct: qa },
+    followups: { actual: fuDone, target: fuDone + fuMissed, pct: (fuDone + fuMissed) ? fuDone / (fuDone + fuMissed) : null },
+    schedule: { actual: unplanned, target: 0, pct: prod.length ? Math.max(0, 1 - unplanned * st.unplannedPenalty) : null },
+    learning: { actual: hours, target: st.monthlyLearningTarget, pct: learn.length && st.monthlyLearningTarget > 0 ? hours / st.monthlyLearningTarget : null },
+  };
+  let earned = 0, activeWeight = 0;
+  KPI_DEFS.forEach(({ key }) => {
+    const k = kpi[key]; k.weight = +st.weights[key] || 0;
+    if (k.pct !== null) { k.points = Math.min(k.pct, 1) * k.weight; earned += k.points; activeWeight += k.weight; }
+    else k.points = null;
+  });
+  return {
+    kpi, earned, activeWeight, total: activeWeight > 0 ? earned / activeWeight : null,
+    casesDone, targetCases, unplanned, savingsAED, savingsCount: sav.length, smoCount: smo.length, qa, leakage,
+    leakagePct: casesDone ? leakage / casesDone : null, overdue, underDiscussion, qCount: q.length,
+    fuDone, fuMissed, hours,
+    itIncidents: sys.filter(r => r.type === 'IT Incident').length,
+    dataChanged: sys.filter(r => r.type === 'Data changed by another user').length,
+    minutesLost: sum(sys, r => +r.minutes || 0),
+  };
+}
+function ytd(mid, upto) {
+  const scores = [];
+  for (let m = 0; m <= upto; m++) { const s = calc(mid, m).total; if (s != null) scores.push(s); }
+  return { avg: avg(scores), months: scores.length };
+}
+
+/* ============================================================
+   UI PRIMITIVES
+   ============================================================ */
+const ICONS = {
+  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  moon: '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>',
+  logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20M12 2a15 15 0 0 0 0 20"/>',
+  users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/>',
+  grid: '<rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/>',
+  calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+  activity: '<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>',
+  coins: '<circle cx="8" cy="8" r="6"/><path d="M18.1 10.4A6 6 0 1 1 10.3 18M7 6h1v4M16.7 13.9l.7.7-2.8 2.8"/>',
+  steth: '<path d="M4.8 2.3A.3.3 0 1 0 5 2H4a2 2 0 0 0-2 2v5a6 6 0 0 0 6 6 6 6 0 0 0 6-6V4a2 2 0 0 0-2-2h-1a.2.2 0 1 0 .3.3"/><path d="M8 15v1a6 6 0 0 0 6 6 6 6 0 0 0 6-6v-4"/><circle cx="20" cy="10" r="2"/>',
+  shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/>',
+  check: '<path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
+  book: '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>',
+  alert: '<path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
+  monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
+  sliders: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  trash: '<path d="M3 6h18M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="M21 21l-4.3-4.3"/>',
+  eye: '<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>',
+  x: '<path d="M18 6L6 18M6 6l12 12"/>',
+  zap: '<path d="M13 2L3 14h9l-1 8 10-12h-9l1-8z"/>',
+  swap: '<path d="M17 1l4 4-4 4M3 11V9a4 4 0 0 1 4-4h14M7 23l-4-4 4-4M21 13v2a4 4 0 0 1-4 4H3"/>',
+  trend: '<path d="M23 6l-9.5 9.5-5-5L1 18"/><path d="M17 6h6v6"/>',
+  lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  mail: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M22 6l-10 7L2 6"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  table: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M3 15h18M9 3v18"/>',
+  key: '<path d="M21 2l-2 2m-7.6 7.6a5.5 5.5 0 1 1-7.8 7.8 5.5 5.5 0 0 1 7.8-7.8zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>',
+};
+const ic = (n, c = 'w-4 h-4') => `<svg class="${c} shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n] || ''}</svg>`;
+
+const CARD = 'bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-sm';
+const INPUT = 'w-full h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-brandteal/40 focus:border-brandteal transition';
+const SELECT_SM = 'h-9 px-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-brandteal/40';
+const LABEL = 'block text-xs font-medium text-slate-500 dark:text-slate-400 mb-1';
+const BTN_P = 'inline-flex items-center justify-center gap-2 h-10 px-4 rounded-lg bg-navy hover:bg-navy-hover dark:bg-navy-light dark:hover:bg-navy text-white text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2 dark:focus-visible:ring-offset-slate-900';
+const BTN_T = 'inline-flex items-center justify-center gap-2 h-9 px-3.5 rounded-lg bg-brandteal hover:bg-brandteal-hover text-white text-sm font-semibold transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent';
+const BTN_O = 'inline-flex items-center justify-center gap-2 h-10 px-4 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-semibold text-slate-700 dark:text-slate-200 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent';
+const ICON_BTN = 'inline-flex items-center justify-center w-9 h-9 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-accent';
+const TH = 'px-3 py-2.5 text-start text-[11px] font-semibold uppercase tracking-wide whitespace-nowrap';
+const THEAD = 'bg-navy text-white/90 dark:bg-slate-800 dark:text-slate-300';
+const TD = 'px-3 py-2.5 whitespace-nowrap';
+
+const badge = (st, text) => `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold ${STATUS[st].badge}">${text ?? t(STATUS[st].label)}</span>`;
+const statusBadge = (p) => badge(statusOf(p));
+const progress = (p, h = 'h-2') => { const st = statusOf(p); const w = p == null ? 0 : Math.min(100, Math.max(0, p * 100)); return `<div class="w-full ${h} rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"><div class="${h} rounded-full ${STATUS[st].bar}" style="width:${w}%"></div></div>`; };
+
+function logo(size = 'text-2xl', onWhite = false) {
+  const navy = onWhite ? 'text-navy' : 'text-navy dark:text-white';
+  return `<span class="inline-flex items-baseline font-bold tracking-tight leading-none ${size} select-none" dir="ltr" aria-label="NEXtCARE">
+    <span class="${navy}">nex</span><span class="relative text-brandteal">t<span class="absolute -top-[0.18em] -end-[0.22em] w-[0.22em] h-[0.22em] rounded-full bg-brandteal"></span></span><span class="${navy} ms-[0.1em]">care</span></span>`;
+}
+
+/* ============================================================
+   TOASTS & MODAL
+   ============================================================ */
+function toast(msg, type = 'success', action) {
+  const colors = {
+    success: 'border-s-emerald-500', error: 'border-s-rose-500', info: 'border-s-accent', warn: 'border-s-amber-500',
+  };
+  const icons = { success: 'check', error: 'alert', info: 'info', warn: 'alert' };
+  const iconCls = { success: 'text-emerald-500', error: 'text-rose-500', info: 'text-accent', warn: 'text-amber-500' };
+  const el = document.createElement('div');
+  el.className = `toast-in pointer-events-auto flex items-start gap-3 p-3 rounded-lg border border-slate-200 dark:border-slate-700 border-s-4 ${colors[type]} bg-white dark:bg-slate-900 shadow-lg text-sm`;
+  el.setAttribute('role', 'status');
+  el.innerHTML = `<span class="${iconCls[type]} mt-0.5">${ic(icons[type])}</span><div class="flex-1 text-slate-700 dark:text-slate-200">${esc(msg)}</div>${action ? `<button class="font-semibold text-brandteal hover:underline" data-toast-action>${esc(action.label)}</button>` : ''}<button class="text-slate-400 hover:text-slate-600" aria-label="Close" data-toast-close>${ic('x')}</button>`;
+  const remove = () => { el.remove(); };
+  el.querySelector('[data-toast-close]').onclick = remove;
+  if (action) el.querySelector('[data-toast-action]').onclick = () => { action.fn(); remove(); };
+  $('#toasts').appendChild(el);
+  setTimeout(remove, action ? 6500 : 3800);
+}
+
+function openAddMember() {
+  $('#modal').innerHTML = `
+  <div class="fixed inset-0 z-[60] flex items-center justify-center p-4">
+    <div class="absolute inset-0 bg-slate-950/50 backdrop-blur-sm" data-action="modal-close"></div>
+    <form data-form="member" class="relative w-full max-w-md ${CARD} p-6 shadow-xl" role="dialog" aria-modal="true" aria-labelledby="mtitle">
+      <div class="flex items-center justify-between mb-5">
+        <h2 id="mtitle" class="text-lg font-semibold">${t('Add Team Member')}</h2>
+        <button type="button" class="${ICON_BTN}" data-action="modal-close" aria-label="Close">${ic('x')}</button>
+      </div>
+      <div class="space-y-4">
+        <div><label class="${LABEL}" for="mname">${t('Full name')}</label><input id="mname" name="name" required class="${INPUT}" placeholder="e.g. Mariam Saleh"></div>
+        <div><label class="${LABEL}" for="memail">${t('Email')}</label><input id="memail" name="email" type="email" required class="${INPUT}" placeholder="name@company.com" autocomplete="off"></div>
+        <div><label class="${LABEL}" for="mpass">${t('Temporary password')}</label>
+          <div class="flex gap-2"><input id="mpass" name="password" type="text" required minlength="6" class="${INPUT} font-mono" autocomplete="new-password"><button type="button" data-action="gen-pass" class="${BTN_O} shrink-0">${t('Generate')}</button></div>
+          <p class="mt-1 text-xs text-slate-500">${t('At least 6 characters. Give it to the person with their email.')}</p></div>
+        <div class="grid grid-cols-2 gap-3">
+          <div><label class="${LABEL}" for="mmarket">${t('Market')}</label><select id="mmarket" name="market" class="${INPUT}">${MARKETS.map(m => `<option value="${m}">${m}</option>`).join('')}</select></div>
+          <div><label class="${LABEL}" for="mrole">${t('Role')}</label><select id="mrole" name="role" class="${INPUT}"><option value="specialist">${t('Claims Specialist')}</option><option value="leader">${t('Team Leader')}</option></select></div>
+        </div>
+        <p id="member-err" role="alert" class="hidden text-sm text-rose-600 dark:text-rose-400"></p>
+      </div>
+      <div class="flex justify-end gap-2 mt-6">
+        <button type="button" class="${BTN_O}" data-action="modal-close">${t('Cancel')}</button>
+        <button id="member-btn" class="${BTN_P} disabled:opacity-60">${ic('plus')}${t('Add member')}</button>
+      </div>
+    </form>
+  </div>`;
+  setTimeout(() => $('#mname')?.focus(), 30);
+}
+const closeModal = () => { $('#modal').innerHTML = ''; };
+
+/* ============================================================
+   SIGN-IN SCREEN
+   ============================================================ */
+function viewSignIn() {
+  const dark = S.ui.theme === 'dark';
+  return `
+  <div class="min-h-screen grid lg:grid-cols-2">
+    <section class="relative overflow-hidden bg-navy text-white px-6 py-8 sm:px-10 lg:px-14 lg:py-12 flex flex-col">
+      <div class="pointer-events-none absolute -top-24 -start-24 w-96 h-96 rounded-full bg-brandteal/40 blur-3xl"></div>
+      <div class="pointer-events-none absolute bottom-0 end-0 w-[28rem] h-[28rem] rounded-full bg-accent/20 blur-3xl"></div>
+      <div class="relative flex items-center justify-between gap-3">
+        <div class="bg-white rounded-full px-5 py-2.5 shadow-sm">${logo('text-xl', true)}</div>
+        <div class="flex items-center gap-2">
+          <button data-action="toggle-theme" class="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-white/10 hover:bg-white/20 transition" aria-label="${t(dark ? 'Light mode' : 'Dark mode')}">${ic(dark ? 'sun' : 'moon')}</button>
+        </div>
+      </div>
+      <div class="relative flex-1 flex flex-col justify-center py-10 lg:py-0 max-w-xl">
+        <span class="inline-flex self-start items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-xs font-semibold tracking-wide text-teal-100">${ic('shield', 'w-3.5 h-3.5')}${t('Internal Operations & Performance Suite')}</span>
+        <h1 class="mt-5 text-3xl sm:text-4xl xl:text-5xl font-bold leading-tight">${t('NEXtCARE Performance & KPI Scorecard Portal')}</h1>
+        <p class="mt-4 text-white/70 text-base leading-relaxed">${t('One workspace for daily productivity, savings, SMO, quality disputes and follow-ups, rolled up into a weighted monthly scorecard.')}</p>
+        <div class="mt-8 grid sm:grid-cols-2 gap-4">
+          <div class="rounded-xl bg-white/[0.07] border border-white/10 p-4 backdrop-blur-sm">
+            <div class="w-9 h-9 rounded-lg bg-brandteal flex items-center justify-center mb-3">${ic('zap')}</div>
+            <h3 class="font-semibold">${t('Automated KPI Engine')}</h3>
+            <p class="mt-1 text-sm text-white/65">${t('Weighted, prorated monthly scores across 7 KPIs with live status thresholds.')}</p>
+          </div>
+          <div class="rounded-xl bg-white/[0.07] border border-white/10 p-4 backdrop-blur-sm">
+            <div class="w-9 h-9 rounded-lg bg-accent flex items-center justify-center mb-3">${ic('coins')}</div>
+            <h3 class="font-semibold">${t('Multi-Country FX Savings')}</h3>
+            <p class="mt-1 text-sm text-white/65">${t('Savings logged in local currency and converted to AED automatically.')}</p>
+          </div>
+        </div>
+      </div>
+      <p class="relative text-xs text-white/50">${t('Internal Employee Tool • Authorized NEXtCARE Personnel Only • © 2027 NEXtCARE')}</p>
+    </section>
+
+    <section class="flex items-center justify-center px-6 py-12 sm:px-10 bg-white dark:bg-slate-900">
+      <form data-form="signin" class="w-full max-w-md" novalidate>
+        <div class="mb-8">${logo('text-3xl')}</div>
+        <h2 class="text-2xl font-bold text-slate-900 dark:text-slate-100">${t('Welcome back')}</h2>
+        <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">${t('Sign in with the email and password your team leader gave you.')}</p>
+        <div class="mt-8 space-y-5">
+          <div>
+            <label for="email" class="${LABEL}">${t('Email')}</label>
+            <div class="relative"><span class="absolute inset-y-0 start-3 flex items-center text-slate-400">${ic('mail')}</span>
+            <input id="email" name="email" type="email" autocomplete="username" required class="${INPUT} ps-10 h-11" placeholder="name@company.com" value="${esc(S.ui.lastEmail || '')}"></div>
+          </div>
+          <div>
+            <div class="flex items-center justify-between mb-1"><label for="password" class="text-xs font-medium text-slate-500 dark:text-slate-400">${t('Password')}</label>
+              <button type="button" data-action="forgot" class="text-xs font-semibold text-brandteal hover:underline">${t('Forgot password?')}</button></div>
+            <div class="relative"><span class="absolute inset-y-0 start-3 flex items-center text-slate-400">${ic('lock')}</span>
+              <input id="password" name="password" type="password" autocomplete="current-password" required class="${INPUT} ps-10 pe-16 h-11" placeholder="••••••••">
+              <button type="button" data-action="toggle-pw" class="absolute inset-y-0 end-2 my-auto h-7 px-2 rounded-md text-xs font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800">${t('Show')}</button></div>
+          </div>
+          <label class="inline-flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300 cursor-pointer"><input type="checkbox" name="remember" class="w-4 h-4 rounded border-slate-300 accent-[#008A8E]" checked>${t('Remember session')}</label>
+          <p id="signin-err" role="alert" class="hidden p-3 rounded-lg bg-rose-50 border border-rose-200 text-sm text-rose-700 dark:bg-rose-950/40 dark:border-rose-900 dark:text-rose-300"></p>
+          <button id="signin-btn" class="${BTN_P} w-full h-11 disabled:opacity-60">${t('Sign In to Portal')}</button>
+        </div>
+      </form>
+    </section>
+  </div>`;
+}
+
+function viewStatus() {
+  const box = (icon, title, body, actions = '') => `
+  <div class="min-h-screen flex items-center justify-center p-6 bg-slate-50 dark:bg-slate-950">
+    <div class="w-full max-w-md ${CARD} p-8 text-center">
+      <div class="mb-6 flex justify-center">${logo('text-3xl')}</div>
+      ${icon}
+      <h1 class="mt-4 text-xl font-bold text-navy dark:text-white">${title}</h1>
+      <div class="mt-2 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">${body}</div>
+      ${actions ? `<div class="mt-6 flex flex-col gap-2">${actions}</div>` : ''}
+    </div></div>`;
+  const signOutBtn = `<button data-action="sign-out" class="${BTN_O}">${ic('logout', 'w-4 h-4 rtl:-scale-x-100')}${t('Sign out')}</button>`;
+  const iconWrap = (n, cls) => `<span class="mx-auto w-12 h-12 rounded-full flex items-center justify-center ${cls}">${ic(n, 'w-6 h-6')}</span>`;
+  switch (PHASE) {
+    case 'loading': return box(`<span class="mx-auto block w-10 h-10 rounded-full border-4 border-slate-200 border-t-brandteal animate-spin" aria-hidden="true"></span>`, t('Loading your scorecard…'), '');
+    case 'noconfig': return box(iconWrap('alert', 'bg-amber-100 text-amber-700'), t('Portal not connected'),
+      `<p>${S.ui.lang === 'ar' ? 'لم يتم وضع إعدادات Firebase بعد في الملف config.js.' : 'The Firebase settings have not been added to config.js yet.'}</p>${PHASE_MSG ? `<p class="mt-2 text-xs text-rose-600">${esc(PHASE_MSG)}</p>` : ''}`);
+    case 'claim': return box(iconWrap('key', 'bg-brandteal/10 text-brandteal'), t('First-time setup'),
+      `<p>${t('No team leader exists yet. Make this account the portal admin (team leader). This can only be done once.')}</p>
+       <p class="mt-2 font-semibold">${esc(CURRENT_USER?.email || '')}</p>
+       <div class="mt-4 text-start"><label class="${LABEL}" for="claim-name">${t('Your name')}</label><input id="claim-name" class="${INPUT}" placeholder="Layla Haddad"></div>`,
+      `<button data-action="claim-admin" class="${BTN_P}">${t('Set me up as team leader')}</button>${signOutBtn}`);
+    case 'noaccess': return box(iconWrap('lock', 'bg-rose-100 text-rose-700'), t('No access yet'),
+      `<p>${t('Your login works, but your team leader has not given this account access to the portal yet.')}</p><p class="mt-2 font-semibold">${esc(CURRENT_USER?.email || '')}</p>`, signOutBtn);
+    default: return box(iconWrap('alert', 'bg-rose-100 text-rose-700'), t('Something went wrong'), `<p>${esc(PHASE_MSG)}</p>`,
+      `<button data-action="retry" class="${BTN_P}">${t('Try again')}</button>${signOutBtn}`);
+  }
+}
+
+/* ============================================================
+   APP SHELL
+   ============================================================ */
+const isLeader = () => SESSION?.role === 'leader';
+const activeId = () => isLeader() ? (S.team.find(m => m.id === S.ui.activeMember) ? S.ui.activeMember : S.team[0]?.id) : S.meId;
+const memberById = (id) => S.team.find(m => m.id === id);
+
+const NAV = [
+  { group: 'Performance & Summary', items: [
+    { id: 'team', label: 'Team Leader Sheet', icon: 'users', leaderOnly: true },
+    { id: 'dashboard', label: 'Dashboard', icon: 'grid' },
+    { id: 'monthly', label: 'Monthly Overview', icon: 'calendar' },
+  ] },
+  { group: 'Daily & Case Logs', items: [
+    { id: 'productivity', label: 'Productivity', icon: 'activity' },
+    { id: 'savings', label: 'Savings Tracker', icon: 'coins' },
+    { id: 'smo', label: 'SMO Cases', icon: 'steth' },
+    { id: 'quality', label: 'Quality & Disputes', icon: 'shield' },
+    { id: 'followups', label: 'Follow Ups (CC IP FU)', icon: 'check' },
+    { id: 'learning', label: 'Learning Hours', icon: 'book' },
+    { id: 'system', label: 'System Issues', icon: 'monitor' },
+  ] },
+  { group: 'Configuration', items: [{ id: 'settings', label: 'Settings & Targets', icon: 'sliders' }] },
+];
+
+function sidebarNav() {
+  const score = calc(activeId(), S.ui.month).total;
+  return `
+  <nav class="flex-1 overflow-y-auto thin-scroll px-3 py-4 space-y-6" aria-label="Sheets">
+    ${NAV.map(g => `
+      <div>
+        <p class="px-3 mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">${t(g.group)}</p>
+        <ul class="space-y-0.5">
+          ${g.items.filter(i => !i.leaderOnly || isLeader()).map(i => {
+            const active = S.ui.tab === i.id;
+            let b = '';
+            if (i.id === 'team') b = `<span class="ms-auto text-[11px] font-semibold px-1.5 py-0.5 rounded-md ${active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}">${S.team.length}</span>`;
+            if (i.id === 'dashboard') b = `<span class="ms-auto text-[11px] font-semibold px-1.5 py-0.5 rounded-md ${STATUS[statusOf(score)].badge}">${fmtPct(score)}</span>`;
+            return `<li><button data-action="nav" data-tab="${i.id}" class="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${active ? 'bg-navy text-white shadow-sm dark:bg-navy-light' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'}" ${active ? 'aria-current="page"' : ''}>
+              <span class="${active ? 'text-white' : 'text-brandteal'}">${ic(i.icon)}</span><span class="truncate text-start">${t(i.label)}</span>${b}</button></li>`;
+          }).join('')}
+        </ul>
+      </div>`).join('')}
+  </nav>
+  <div class="p-3 border-t border-slate-200 dark:border-slate-800">
+    <button data-action="export-csv" class="${BTN_T} w-full h-10">${ic('download')}${t('Export Scorecard CSV')}</button>
+  </div>`;
+}
+
+function viewShell() {
+  const dark = S.ui.theme === 'dark';
+  const year = S.settings.year;
+  const userName = SESSION.name;
+  return `
+  <header class="sticky top-0 z-40 h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur border-b border-slate-200 dark:border-slate-800">
+    <div class="h-full px-3 sm:px-5 flex items-center gap-3">
+      <button class="${ICON_BTN} lg:hidden" data-action="drawer-open" aria-label="Menu">${ic('menu', 'w-5 h-5')}</button>
+      <div class="flex items-center gap-3 min-w-0">
+        <span class="px-1">${logo('text-[22px]')}</span>
+        <span class="hidden md:block h-6 w-px bg-slate-200 dark:bg-slate-700"></span>
+        <span class="hidden md:block text-sm font-semibold text-slate-600 dark:text-slate-300 truncate">${t('KPI Scorecard & Operations Tracker')}</span>
+      </div>
+      <div class="ms-auto flex items-center gap-1.5 sm:gap-2">
+        <label class="sr-only" for="gmonth">${t('Month')}</label>
+        <select id="gmonth" data-change="month" class="${SELECT_SM} font-semibold">
+          ${MONTHS_EN.map((_, i) => `<option value="${i}" ${i === S.ui.month ? 'selected' : ''}>${monthName(i)} ${year}</option>`).join('')}
+        </select>
+        <button data-action="toggle-theme" class="${ICON_BTN}" aria-label="${t(dark ? 'Light mode' : 'Dark mode')}">${ic(dark ? 'sun' : 'moon')}</button>
+        <span class="hidden md:inline-flex items-center gap-2 h-9 px-3 rounded-full border border-brandteal/30 bg-brandteal/10 text-brandteal dark:text-teal-300 text-xs font-semibold">${ic(isLeader() ? 'users' : 'shield', 'w-3.5 h-3.5')}${t(isLeader() ? 'Team Leader' : 'Claims Specialist')}</span>
+        <span class="hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-full bg-navy text-white text-xs font-bold dark:bg-navy-light" title="${esc(userName)}">${esc(initials(userName))}</span>
+        <button data-action="sign-out" class="${ICON_BTN}" aria-label="${t('Sign out')}" title="${t('Sign out')}">${ic('logout', 'w-4 h-4 rtl:-scale-x-100')}</button>
+      </div>
+    </div>
+  </header>
+  <div class="flex">
+    <aside class="hidden lg:flex flex-col w-64 shrink-0 sticky top-16 h-[calc(100vh-4rem)] bg-white dark:bg-slate-900 border-e border-slate-200 dark:border-slate-800">${sidebarNav()}</aside>
+    ${S.ui.drawer ? `
+    <div class="lg:hidden fixed inset-0 z-50">
+      <div class="absolute inset-0 bg-slate-950/50" data-action="drawer-close"></div>
+      <aside class="absolute inset-y-0 start-0 w-72 max-w-[85vw] flex flex-col bg-white dark:bg-slate-900 shadow-xl">
+        <div class="h-16 px-4 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">${logo('text-xl')}<button class="${ICON_BTN}" data-action="drawer-close" aria-label="Close">${ic('x')}</button></div>
+        <div class="px-4 pt-4"><span class="w-full inline-flex items-center justify-center gap-2 h-9 rounded-full border border-brandteal/30 bg-brandteal/10 text-brandteal dark:text-teal-300 text-xs font-semibold">${esc(SESSION.name)} · ${t(isLeader() ? 'Team Leader' : 'Claims Specialist')}</span></div>
+        ${sidebarNav()}
+      </aside>
+    </div>` : ''}
+    <main class="flex-1 min-w-0 p-4 sm:p-6 lg:p-8">${viewTab()}</main>
+  </div>`;
+}
+
+function viewTab() {
+  if (isLeader() && !S.team.length && !['team', 'settings'].includes(S.ui.tab)) {
+    return `<div class="${CARD} p-10 text-center max-w-lg mx-auto mt-10"><span class="mx-auto w-12 h-12 rounded-full bg-brandteal/10 text-brandteal flex items-center justify-center">${ic('users', 'w-6 h-6')}</span>
+      <p class="mt-4 font-semibold">${t('Add your first team member to start.')}</p><button data-action="add-member" class="${BTN_T} mt-4">${t('+ Add Team Member')}</button></div>`;
+  }
+  switch (S.ui.tab) {
+    case 'team': return isLeader() ? viewTeam() : viewDashboard();
+    case 'dashboard': return viewDashboard();
+    case 'monthly': return viewMonthly();
+    case 'settings': return viewSettings();
+    default: return LOGS[S.ui.tab] ? viewLog(S.ui.tab) : viewDashboard();
+  }
+}
+
+function pageHeader(title, subtitle, right = '') {
+  return `<div class="flex flex-col xl:flex-row xl:items-end justify-between gap-4 mb-6">
+    <div class="min-w-0"><h1 class="text-2xl font-bold tracking-tight text-navy dark:text-white">${title}</h1>${subtitle ? `<p class="mt-1 text-sm text-slate-500 dark:text-slate-400">${subtitle}</p>` : ''}</div>
+    <div class="flex flex-wrap items-center gap-2">${right}</div></div>`;
+}
+const monthPill = () => `<span class="inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-navy/5 dark:bg-white/5 border border-navy/10 dark:border-white/10 text-sm font-semibold text-navy dark:text-slate-200">${ic('calendar', 'w-3.5 h-3.5')}${monthName(S.ui.month)} ${S.settings.year}</span>`;
+function memberPicker() {
+  const id = activeId(); const mem = memberById(id);
+  if (!isLeader()) return `<span class="inline-flex items-center gap-2 h-9 px-3 rounded-full bg-brandteal/10 text-brandteal dark:text-teal-300 text-sm font-semibold">${ic('users', 'w-3.5 h-3.5')}${t('My Scorecard')} · ${esc(mem?.name || '')}</span>`;
+  return `<label class="inline-flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">${t('Viewing')}
+    <select data-change="member" class="${SELECT_SM} font-semibold">${S.team.map(m => `<option value="${m.id}" ${m.id === id ? 'selected' : ''}>${esc(m.name)} · ${esc(m.market)}</option>`).join('')}</select></label>`;
+}
+function statCard(icon, label, value, sub, extra = '', accent = 'text-brandteal bg-brandteal/10') {
+  return `<div class="${CARD} p-5 flex flex-col">
+    <div class="flex items-start justify-between gap-3"><p class="text-sm font-medium text-slate-500 dark:text-slate-400">${label}</p><span class="w-9 h-9 rounded-lg flex items-center justify-center ${accent}">${ic(icon)}</span></div>
+    <p class="mt-2 text-3xl font-bold tabnum tracking-tight">${value}</p>
+    ${sub ? `<p class="mt-1 text-xs text-slate-500 dark:text-slate-400">${sub}</p>` : ''}
+    ${extra ? `<div class="mt-auto pt-4">${extra}</div>` : ''}</div>`;
+}
+
+/* ============================================================
+   TAB 0 — TEAM LEADER SHEET
+   ============================================================ */
+function viewTeam() {
+  const m = S.ui.month;
+  let rows = S.team.map(mem => ({ mem, c: calc(mem.id, m) }));
+  if (S.ui.market !== 'all') rows = rows.filter(r => r.mem.market === S.ui.market);
+  if (S.ui.status !== 'all') rows = rows.filter(r => statusOf(r.c.total) === S.ui.status);
+
+  const scores = rows.map(r => r.c.total).filter(v => v != null);
+  const teamAvg = avg(scores);
+  const dist = { green: 0, amber: 0, red: 0 };
+  rows.forEach(r => { const s = statusOf(r.c.total); if (dist[s] != null) dist[s]++; });
+  const totalSav = sum(rows, r => r.c.savingsAED);
+  const savTarget = rows.length * S.settings.monthlySavingsTarget;
+  const tCases = sum(rows, r => r.c.casesDone), tTarget = sum(rows, r => r.c.targetCases);
+  const tProd = tTarget ? tCases / tTarget : null;
+  const tSmo = sum(rows, r => r.c.smoCount);
+  const qaAvg = avg(rows.map(r => r.c.qa).filter(v => v != null));
+  const tLeak = sum(rows, r => r.c.leakage), tOverdue = sum(rows, r => r.c.overdue);
+  const nDist = dist.green + dist.amber + dist.red || 1;
+
+  const distBar = `<div class="flex h-2 rounded-full overflow-hidden bg-slate-100 dark:bg-slate-800">${['green', 'amber', 'red'].map(k => `<div class="${STATUS[k].bar}" style="width:${dist[k] / nDist * 100}%"></div>`).join('')}</div>
+    <div class="mt-2 flex gap-3 text-xs text-slate-500 dark:text-slate-400">${['green', 'amber', 'red'].map(k => `<span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full ${STATUS[k].bar}"></span>${dist[k]} ${t(STATUS[k].label)}</span>`).join('')}</div>`;
+
+  const filters = `${monthPill()}
+    <select data-change="market" class="${SELECT_SM}" aria-label="${t('Market')}"><option value="all">${t('All Markets')}</option>${MARKETS.map(x => `<option value="${x}" ${S.ui.market === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
+    <select data-change="status" class="${SELECT_SM}" aria-label="${t('Status')}">${[['all', 'All'], ['green', 'On track'], ['amber', 'Watch'], ['red', 'Behind']].map(([v, l]) => `<option value="${v}" ${S.ui.status === v ? 'selected' : ''}>${t('Status')}: ${t(l)}</option>`).join('')}</select>
+    <button data-action="add-member" class="${BTN_T}">${t('+ Add Team Member')}</button>`;
+
+  // Alerts
+  const alerts = [];
+  rows.forEach(({ mem, c }) => {
+    rowsFor('quality', mem.id, m).filter(isOverdue).forEach(r => alerts.push({ sev: 'red', icon: 'clock', mem, text: `${r.claimId} — ${t('Under Discussion')} ${daysOpen(r)} ${t('days')} (> 5)` }));
+    if (c.leakage) alerts.push({ sev: c.leakage > 1 ? 'red' : 'amber', icon: 'coins', mem, text: `${c.leakage} × ${t('Financial Leakage')}` });
+    if (c.unplanned) alerts.push({ sev: 'amber', icon: 'calendar', mem, text: `${c.unplanned} ${t('Unplanned Days')} (−${fmtPct(c.unplanned * S.settings.unplannedPenalty)} ${t('Schedule adherence')})` });
+  });
+  alerts.sort((a, b) => (a.sev === 'red' ? 0 : 1) - (b.sev === 'red' ? 0 : 1));
+
+  const ranked = [...rows].sort((a, b) => (b.c.total ?? -1) - (a.c.total ?? -1));
+  const cell = (p) => `<span class="font-semibold tabnum ${STATUS[statusOf(p)].text}">${fmtPct(p)}</span>`;
+
+  return `
+  ${pageHeader(t('Team Overview'), `${t('Team Leader Sheet')} · ${rows.length} / ${S.team.length}`, filters)}
+  <div class="grid sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
+    ${statCard('trend', t('Team Average Score'), fmtPct(teamAvg, 1), badge(statusOf(teamAvg)), distBar)}
+    ${statCard('coins', t('Total Team Savings'), `<span class="text-2xl">AED</span> ${nf0.format(totalSav)}`, `${t('Target')}: ${fmtAED(savTarget)} · ${fmtPct(savTarget ? totalSav / savTarget : null)}`, progress(savTarget ? totalSav / savTarget : null))}
+    ${statCard('activity', t('Team Productivity & SMO'), fmtPct(tProd, 1), `${nf0.format(tCases)} / ${nf0.format(tTarget)} ${t('cases')} · ${tSmo} ${t('SMO cases')}`, progress(tProd))}
+    ${statCard('shield', t('Quality & Disputes'), fmtPct(qaAvg, 1), `${t('Quality (Avg QA %)')}`, `<div class="flex flex-wrap gap-2">${badge(tLeak ? 'amber' : 'green', `${tLeak} ${t('Leakage')}`)}${badge(tOverdue ? 'red' : 'green', `${tOverdue} ${t('Disputes (>5d)')}`)}</div>`)}
+  </div>
+
+  <div class="${CARD} mb-6 overflow-hidden">
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 border-b border-slate-200 dark:border-slate-800">
+      <h2 class="font-semibold text-navy dark:text-white">${t('Specialist')} ${t('KPI')} Matrix</h2>
+      <div class="relative w-full sm:w-72"><span class="absolute inset-y-0 start-3 flex items-center text-slate-400">${ic('search')}</span><input data-search="team" class="${INPUT} ps-9 h-9" placeholder="${t('Search specialist…')}" aria-label="${t('Search specialist…')}"></div>
+    </div>
+    <div class="overflow-x-auto thin-scroll">
+      <table class="min-w-full text-sm">
+        <thead class="${THEAD}"><tr>
+          <th class="${TH} sticky start-0 z-10 bg-navy dark:bg-slate-800">${t('Specialist')}</th>
+          ${['Market', 'Productivity %', 'Savings (AED)', 'SMO', 'Quality %', 'Leakage', 'Disputes (>5d)', 'Follow-up %', 'Unplanned Days', 'Learning', 'Total Score', 'Status', ''].map(h => `<th class="${TH}">${t(h)}</th>`).join('')}
+        </tr></thead>
+        <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+          ${rows.length ? rows.map(({ mem, c }) => `
+          <tr class="group hover:bg-slate-50 dark:hover:bg-slate-800/50" data-name="${esc(mem.name.toLowerCase())}">
+            <td class="${TD} sticky start-0 z-10 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-800">
+              <div class="flex items-center gap-2.5"><span class="w-8 h-8 rounded-full bg-navy/10 text-navy dark:bg-white/10 dark:text-white text-xs font-bold flex items-center justify-center">${esc(initials(mem.name))}</span><span class="font-semibold">${esc(mem.name)}</span></div></td>
+            <td class="${TD} text-slate-500 dark:text-slate-400">${esc(mem.market)}</td>
+            <td class="${TD}">${cell(c.kpi.productivity.pct)}</td>
+            <td class="${TD} tabnum">${nf0.format(c.savingsAED)}</td>
+            <td class="${TD} tabnum">${c.smoCount}</td>
+            <td class="${TD}">${cell(c.qa)}</td>
+            <td class="${TD} tabnum ${c.leakage ? 'text-rose-600 dark:text-rose-400 font-semibold' : ''}">${c.leakage}</td>
+            <td class="${TD}">${c.overdue ? badge('red', c.overdue) : '<span class="text-slate-400">0</span>'}</td>
+            <td class="${TD}">${cell(c.kpi.followups.pct)}</td>
+            <td class="${TD} tabnum ${c.unplanned ? 'text-amber-600 dark:text-amber-400 font-semibold' : ''}">${c.unplanned}</td>
+            <td class="${TD} tabnum">${fmtNum(c.hours)}h</td>
+            <td class="${TD}"><span class="font-bold tabnum text-base">${fmtPct(c.total, 1)}</span></td>
+            <td class="${TD}">${statusBadge(c.total)}</td>
+            <td class="${TD}"><button data-action="inspect" data-id="${mem.id}" class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-navy dark:text-slate-200 hover:bg-navy hover:text-white hover:border-navy transition">${ic('eye', 'w-3.5 h-3.5')}${t('Inspect Sheet')}</button>
+              <button data-action="remove-member" data-id="${mem.id}" class="ms-1 inline-flex items-center justify-center h-8 w-8 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition" title="${t('Remove access')}" aria-label="${t('Remove access')}: ${esc(mem.name)}">${ic('trash', 'w-3.5 h-3.5')}</button></td>
+          </tr>`).join('') : `<tr><td colspan="14" class="px-3 py-10 text-center text-slate-500">${t('No entries for this month yet.')}</td></tr>`}
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <div class="grid lg:grid-cols-2 gap-6">
+    <div class="${CARD} p-5">
+      <h2 class="font-semibold text-navy dark:text-white flex items-center gap-2">${ic('alert', 'w-4 h-4 text-rose-500')}${t('Team Escalations & Quality Alerts')}<span class="ms-auto text-xs font-semibold px-2 py-0.5 rounded-full bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">${alerts.length}</span></h2>
+      <ul class="mt-4 space-y-2 max-h-96 overflow-y-auto thin-scroll pe-1">
+        ${alerts.length ? alerts.map(a => `
+          <li><button data-action="inspect" data-id="${a.mem.id}" data-goto="${a.icon === 'clock' || a.icon === 'coins' ? 'quality' : 'productivity'}" class="w-full text-start flex items-start gap-3 p-3 rounded-lg border ${a.sev === 'red' ? 'border-rose-200 bg-rose-50/70 dark:border-rose-900/60 dark:bg-rose-950/30' : 'border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/30'} hover:shadow-sm transition">
+            <span class="mt-0.5 ${a.sev === 'red' ? 'text-rose-600 dark:text-rose-400' : 'text-amber-600 dark:text-amber-400'}">${ic(a.icon)}</span>
+            <span class="flex-1 min-w-0"><span class="block text-sm font-semibold">${esc(a.mem.name)} <span class="font-normal text-slate-500 dark:text-slate-400">· ${esc(a.mem.market)}</span></span><span class="block text-sm text-slate-600 dark:text-slate-300">${esc(a.text)}</span></span>
+          </button></li>`).join('') : `<li class="text-sm text-slate-500 py-6 text-center">${t('No escalations this month. 🎉')}</li>`}
+      </ul>
+    </div>
+    <div class="${CARD} p-5">
+      <h2 class="font-semibold text-navy dark:text-white flex items-center gap-2">${ic('trend', 'w-4 h-4 text-brandteal')}${t('Specialist Score Comparison')}</h2>
+      <div class="mt-5 space-y-4">
+        ${ranked.map(({ mem, c }, i) => `
+          <div>
+            <div class="flex items-center justify-between text-sm mb-1.5"><span class="font-medium"><span class="text-slate-400 tabnum me-2">${i + 1}.</span>${esc(mem.name)}</span><span class="font-bold tabnum ${STATUS[statusOf(c.total)].text}">${fmtPct(c.total, 1)}</span></div>
+            ${progress(c.total, 'h-2.5')}
+          </div>`).join('')}
+        <div class="flex items-center gap-4 pt-2 text-xs text-slate-500 dark:text-slate-400">
+          <span>≥ ${fmtPct(S.settings.greenThreshold)} ${t('On track')}</span><span>≥ ${fmtPct(S.settings.yellowThreshold)} ${t('Watch')}</span><span>&lt; ${fmtPct(S.settings.yellowThreshold)} ${t('Behind')}</span>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ============================================================
+   TAB 1 — DASHBOARD
+   ============================================================ */
+function kpiActualTarget(key, k) {
+  switch (key) {
+    case 'productivity': return [`${nf0.format(k.actual)} ${t('cases')}`, `${nf0.format(k.target)} ${t('cases')}`];
+    case 'savings': return [fmtAED(k.actual), fmtAED(k.target)];
+    case 'smo': return [`${k.actual}`, `${k.target}`];
+    case 'quality': return [fmtPct(k.actual, 1), '100%'];
+    case 'followups': return [`${k.actual} ${t('Done')}`, `${k.target}`];
+    case 'schedule': return [`${k.actual} ${t('Unplanned')}`, '0'];
+    case 'learning': return [`${fmtNum(k.actual)} h`, `${fmtNum(k.target)} h`];
+  }
+}
+function viewDashboard() {
+  const id = activeId(); const mem = memberById(id); const m = S.ui.month;
+  const c = calc(id, m);
+  const y = ytd(id, m);
+  const monthly = MONTHS_EN.map((_, i) => calc(id, i).total);
+  const savPct = c.kpi.savings.pct;
+
+  const rowsHtml = KPI_DEFS.map(({ key, label }) => {
+    const k = c.kpi[key]; const [a, tg] = kpiActualTarget(key, k);
+    return `<tr class="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+      <td class="${TD} font-semibold">${t(label)}</td>
+      <td class="${TD} tabnum text-slate-500 dark:text-slate-400">${fmtPct(k.weight)}</td>
+      <td class="${TD} tabnum">${k.pct == null ? '—' : a}</td>
+      <td class="${TD} tabnum text-slate-500 dark:text-slate-400">${tg}</td>
+      <td class="${TD} w-48"><div class="flex items-center gap-2"><span class="tabnum font-semibold w-14">${fmtPct(k.pct, 1)}</span><div class="flex-1">${progress(k.pct, 'h-1.5')}</div></div></td>
+      <td class="${TD} tabnum">${k.points == null ? '—' : (k.points * 100).toFixed(1)}</td>
+      <td class="${TD}">${statusBadge(k.pct)}</td></tr>`;
+  }).join('');
+
+  const maxH = 160;
+  const chart = `
+    <div class="relative mt-4" style="height:${maxH + 28}px">
+      ${[S.settings.greenThreshold, S.settings.yellowThreshold].map(th => `<div class="absolute inset-x-0 border-t border-dashed border-slate-300 dark:border-slate-700" style="bottom:${28 + th * maxH}px"><span class="absolute -top-2.5 end-0 text-[10px] px-1 bg-white dark:bg-slate-900 text-slate-400">${fmtPct(th)}</span></div>`).join('')}
+      <div class="absolute inset-0 flex items-end gap-1.5 sm:gap-2 pe-8">
+        ${monthly.map((s, i) => {
+          const h = s == null ? 4 : Math.max(6, Math.min(1, s) * maxH);
+          const sel = i === m;
+          return `<button data-action="set-month" data-m="${i}" class="group flex-1 flex flex-col items-center justify-end h-full focus:outline-none" title="${monthName(i)}: ${fmtPct(s, 1)}">
+            <span class="text-[10px] tabnum font-semibold mb-1 ${s == null ? 'text-slate-300 dark:text-slate-600' : 'text-slate-600 dark:text-slate-300'} opacity-0 group-hover:opacity-100 ${sel ? 'opacity-100' : ''}">${s == null ? '—' : Math.round(s * 100)}</span>
+            <span class="w-full max-w-[34px] rounded-t-md ${STATUS[statusOf(s)].bar} ${sel ? 'ring-2 ring-offset-2 ring-navy dark:ring-accent dark:ring-offset-slate-900' : 'opacity-80 group-hover:opacity-100'} transition" style="height:${h}px"></span>
+            <span class="mt-2 h-5 text-[11px] ${sel ? 'font-bold text-navy dark:text-white' : 'text-slate-500'}">${monthName(i)}</span>
+          </button>`;
+        }).join('')}
+      </div>
+    </div>`;
+
+  return `
+  ${pageHeader(t('KPI Scorecard Dashboard'), `${esc(mem?.name || '')} · ${esc(mem?.market || '')} · ${monthName(m)} ${S.settings.year}`, memberPicker() + monthPill())}
+  <div class="grid sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
+    ${statCard('trend', t('Total Monthly Score'), fmtPct(c.total, 1), `${statusBadge(c.total)} <span class="ms-1">${t('Weight')}: ${fmtPct(c.activeWeight)}</span>`, progress(c.total), 'text-white bg-navy dark:bg-navy-light')}
+    ${statCard('calendar', t('YTD Average Score'), fmtPct(y.avg, 1), `${y.months} / ${m + 1} ${t('Month')}`, `<div class="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">${statusBadge(y.avg)}<span>${S.ui.lang === 'ar' ? 'الوتيرة السنوية' : 'Annual pace'}</span></div>`)}
+    ${statCard('coins', t('Savings vs Target'), `<span class="text-2xl">AED</span> ${nf0.format(c.savingsAED)}`, `${t('Target')}: ${fmtAED(S.settings.monthlySavingsTarget)} · ${fmtPct(savPct)}`, progress(savPct))}
+    ${statCard('shield', t('Quality (Avg QA %)'), fmtPct(c.qa, 1), `${c.qCount} audits · ${c.underDiscussion} ${t('Under Discussion')}`, `<div class="flex flex-wrap gap-2">${badge(c.leakage ? 'red' : 'green', `${c.leakage} ${t('Financial Leakage')}`)}${badge(c.overdue ? 'red' : 'none', `<bdi dir="ltr">${c.overdue} &gt; 5d</bdi>`)}</div>`)}
+  </div>
+
+  <div class="${CARD} overflow-hidden mb-6">
+    <div class="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between"><h2 class="font-semibold text-navy dark:text-white">${t('KPI')} Scorecard</h2><span class="text-xs text-slate-500">${monthName(m)} ${S.settings.year}</span></div>
+    <div class="overflow-x-auto thin-scroll">
+      <table class="min-w-full text-sm">
+        <thead class="${THEAD}"><tr>${['KPI', 'Weight', 'Actual', 'Target', 'Achievement %', 'Points', 'Status'].map(h => `<th class="${TH}">${t(h)}</th>`).join('')}</tr></thead>
+        <tbody class="divide-y divide-slate-100 dark:divide-slate-800">${rowsHtml}</tbody>
+        <tfoot><tr class="bg-slate-50 dark:bg-slate-800/60 border-t-2 border-navy/20 dark:border-slate-700">
+          <td class="${TD} font-bold text-navy dark:text-white" colspan="4">${t('TOTAL SCORE (Prorated on Active KPIs)')}</td>
+          <td class="${TD} font-bold tabnum text-base">${fmtPct(c.total, 1)}</td>
+          <td class="${TD} tabnum font-semibold">${(c.earned * 100).toFixed(1)} / ${(c.activeWeight * 100).toFixed(0)}</td>
+          <td class="${TD}">${statusBadge(c.total)}</td></tr></tfoot>
+      </table>
+    </div>
+  </div>
+
+  <div class="grid lg:grid-cols-5 gap-6">
+    <div class="${CARD} p-5 lg:col-span-2">
+      <h2 class="font-semibold text-navy dark:text-white">${t('Quality & System Detail (Selected Month)')}</h2>
+      <dl class="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
+        ${[
+          ['coins', 'Financial leakage cases', `${c.leakage} <span class="text-xs font-normal text-slate-500">(${fmtPct(c.leakagePct, 2)} ${S.ui.lang === 'ar' ? 'من الحالات' : 'of cases'})</span>`, c.leakage ? 'text-rose-600 dark:text-rose-400' : ''],
+          ['alert', 'IT incidents', c.itIncidents, ''],
+          ['users', 'Data changed by another user', c.dataChanged, ''],
+          ['clock', 'Minutes lost to system issues', `<bdi dir="ltr">${c.minutesLost} min</bdi>`, c.minutesLost > 120 ? 'text-amber-600 dark:text-amber-400' : ''],
+        ].map(([i, l, v, cls]) => `<div class="flex items-center justify-between py-3"><dt class="flex items-center gap-2.5 text-sm text-slate-600 dark:text-slate-300"><span class="text-brandteal">${ic(i)}</span>${t(l)}</dt><dd class="font-bold tabnum ${cls}">${v}</dd></div>`).join('')}
+      </dl>
+    </div>
+    <div class="${CARD} p-5 lg:col-span-3">
+      <div class="flex items-center justify-between gap-2"><h2 class="font-semibold text-navy dark:text-white">${S.settings.year} ${t('Monthly Score Trajectory')}</h2><span class="text-xs text-slate-500">${t('Click a bar to jump to that month.')}</span></div>
+      ${chart}
+    </div>
+  </div>`;
+}
+
+/* ============================================================
+   MONTHLY OVERVIEW
+   ============================================================ */
+function viewMonthly() {
+  const id = activeId(); const mem = memberById(id);
+  const data = MONTHS_EN.map((_, i) => calc(id, i));
+  const y = ytd(id, 11);
+  const cell = (p) => p == null ? '<span class="text-slate-300 dark:text-slate-600">—</span>' : `<span class="tabnum font-semibold ${STATUS[statusOf(p)].text}">${fmtPct(p)}</span>`;
+  const heads = ['Month', 'Productivity', 'Savings (AED)', 'Savings', 'SMO', 'Quality', 'Follow ups', 'Schedule adherence', 'Learning hours', 'Leakage', 'Total Score', 'Status'];
+  return `
+  ${pageHeader(t('Monthly Overview'), `${esc(mem?.name || '')} — ${t('Automatic 12-month roll-up of every KPI for the selected specialist.')}`, memberPicker() + `<span class="inline-flex items-center h-9 px-3 rounded-full text-sm font-semibold ${STATUS[statusOf(y.avg)].badge}">${t('YTD')}: ${fmtPct(y.avg, 1)}</span>`)}
+  <div class="${CARD} overflow-hidden">
+    <div class="overflow-x-auto thin-scroll">
+      <table class="min-w-full text-sm">
+        <thead class="${THEAD}"><tr>${heads.map(h => `<th class="${TH}">${t(h)}</th>`).join('')}</tr></thead>
+        <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+          ${data.map((c, i) => `<tr data-action="set-month" data-m="${i}" class="cursor-pointer ${i === S.ui.month ? 'bg-brandteal/10 dark:bg-brandteal/15' : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'}">
+            <td class="${TD} font-semibold ${i === S.ui.month ? 'text-brandteal' : ''}">${monthName(i)} ${S.settings.year}</td>
+            <td class="${TD}">${cell(c.kpi.productivity.pct)}</td>
+            <td class="${TD} tabnum">${c.savingsCount ? nf0.format(c.savingsAED) : '—'}</td>
+            <td class="${TD}">${cell(c.kpi.savings.pct)}</td>
+            <td class="${TD} tabnum">${c.smoCount || '—'}</td>
+            <td class="${TD}">${cell(c.kpi.quality.pct)}</td>
+            <td class="${TD}">${cell(c.kpi.followups.pct)}</td>
+            <td class="${TD}">${cell(c.kpi.schedule.pct)}</td>
+            <td class="${TD} tabnum">${c.kpi.learning.pct == null ? '—' : fmtNum(c.hours) + 'h'}</td>
+            <td class="${TD} tabnum ${c.leakage ? 'text-rose-600 dark:text-rose-400 font-semibold' : ''}">${c.qCount ? c.leakage : '—'}</td>
+            <td class="${TD} font-bold tabnum">${fmtPct(c.total, 1)}</td>
+            <td class="${TD}">${statusBadge(c.total)}</td></tr>`).join('')}
+        </tbody>
+        <tfoot><tr class="bg-slate-50 dark:bg-slate-800/60 font-bold border-t-2 border-navy/20 dark:border-slate-700">
+          <td class="${TD} text-navy dark:text-white">${t('YTD')}</td>
+          ${(() => {
+            const a = (f) => avg(data.map(f).filter(v => v != null));
+            return `<td class="${TD}">${cell(a(c => c.kpi.productivity.pct))}</td><td class="${TD} tabnum">${nf0.format(sum(data, c => c.savingsAED))}</td><td class="${TD}">${cell(a(c => c.kpi.savings.pct))}</td><td class="${TD} tabnum">${sum(data, c => c.smoCount)}</td><td class="${TD}">${cell(a(c => c.kpi.quality.pct))}</td><td class="${TD}">${cell(a(c => c.kpi.followups.pct))}</td><td class="${TD}">${cell(a(c => c.kpi.schedule.pct))}</td><td class="${TD} tabnum">${fmtNum(sum(data, c => c.hours))}h</td><td class="${TD} tabnum">${sum(data, c => c.leakage)}</td><td class="${TD} tabnum">${fmtPct(y.avg, 1)}</td><td class="${TD}">${statusBadge(y.avg)}</td>`;
+          })()}
+        </tr></tfoot>
+      </table>
+    </div>
+  </div>`;
+}
+
+/* ============================================================
+   LOG SHEETS (config-driven)
+   ============================================================ */
+const opt = (arr) => arr.map(v => ({ v, l: v }));
+const LOGS = {
+  productivity: {
+    title: 'Productivity', icon: 'activity',
+    subtitle: () => (S.ui.lang === 'ar' ? 'سجل يومي للحالات المنجزة. يتم تعديل الهدف حسب نوع اليوم، والأيام غير المخطط لها تخصم من الالتزام بالجدول.' : `Daily case log. Target = ${S.settings.dailyProductivityTarget} × day-type factor; unplanned Half Day / Unpaid Leave deducts ${fmtPct(S.settings.unplannedPenalty)} from schedule adherence.`),
+    fields: [
+      { name: 'date', label: 'Date', type: 'date' },
+      { name: 'dayType', label: 'Day Type', type: 'select', options: () => opt(DAY_TYPES) },
+      { name: 'planned', label: 'Planned in advance?', type: 'select', options: () => opt(['Yes', 'No']) },
+      { name: 'cases', label: 'Cases Done', type: 'number', min: 0, step: 1 },
+      { name: 'notes', label: 'Notes', type: 'text', optional: true },
+    ],
+    cols: [
+      { h: 'Date', r: r => `<span class="font-medium">${fmtDate(r.date)}</span> <span class="text-slate-400 text-xs">${dayName(r.date)}</span>` },
+      { h: 'Day Type', r: r => `<span class="inline-flex px-2 py-0.5 rounded-md text-xs font-medium ${r.dayType === 'Work' ? 'bg-navy/5 text-navy dark:bg-white/5 dark:text-slate-200' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}">${t(r.dayType)}</span>` },
+      { h: 'Planned in advance?', r: r => isUnplanned(r) ? badge('amber', `${t('No')} · ${t('Unplanned')} −${fmtPct(S.settings.unplannedPenalty)}`) : `<span class="text-slate-500">${t(r.planned)}</span>` },
+      { h: 'Target Cases', r: r => `<span class="tabnum text-slate-500">${fmtNum(S.settings.dailyProductivityTarget * dayFactor(r.dayType))}</span>` },
+      { h: 'Cases Done', r: r => `<span class="tabnum font-semibold">${r.cases}</span>` },
+      { h: 'Achievement %', r: r => { const tg = S.settings.dailyProductivityTarget * dayFactor(r.dayType); return tg ? `<span class="tabnum font-semibold ${STATUS[statusOf(r.cases / tg)].text}">${fmtPct(r.cases / tg)}</span>` : '<span class="text-slate-300">—</span>'; } },
+      { h: 'Notes', r: r => `<span class="text-slate-500">${esc(r.notes)}</span>` },
+    ],
+    summary: (c) => [badge(statusOf(c.kpi.productivity.pct), `${t('Productivity')} ${fmtPct(c.kpi.productivity.pct, 1)}`), badge(c.unplanned ? 'amber' : 'green', `${c.unplanned} ${t('Unplanned')}`)],
+  },
+  savings: {
+    title: 'Savings Tracker', icon: 'coins',
+    subtitle: () => S.ui.lang === 'ar' ? 'سجل الوفورات بالعملة المحلية؛ يتم التحويل إلى الدرهم تلقائيًا حسب أسعار الصرف في الإعدادات.' : 'Log each saving in local currency — converted to AED automatically using the FX rates in Settings.',
+    fields: [
+      { name: 'date', label: 'Date', type: 'date' },
+      { name: 'claimId', label: 'Claim ID', type: 'text', placeholder: 'CLM-000000' },
+      { name: 'country', label: 'Country', type: 'select', options: () => Object.keys(S.settings.fxRates).map(k => ({ v: k, l: `${k} (${S.settings.fxRates[k].currency})` })) },
+      { name: 'amount', label: 'Amount (Local)', type: 'number', min: 0, step: 'any' },
+      { name: 'notes', label: 'Notes', type: 'text', optional: true },
+    ],
+    preview: true,
+    cols: [
+      { h: 'Date', r: r => `<span class="font-medium">${fmtDate(r.date)}</span>` },
+      { h: 'Claim ID', r: r => `<span class="font-mono text-xs">${esc(r.claimId)}</span>` },
+      { h: 'Country', r: r => esc(r.country || 'UAE') },
+      { h: 'Amount (Local)', r: r => `<span class="tabnum">${fxOf(r.country).currency} ${nf1.format(r.amount)}</span>` },
+      { h: 'Rate to AED', r: r => `<span class="tabnum text-slate-500">${fxOf(r.country).rate}</span>` },
+      { h: 'Converted (AED)', r: r => `<span class="tabnum font-semibold">${nf0.format(toAED(r))}</span>` },
+      { h: 'Notes', r: r => `<span class="text-slate-500">${esc(r.notes)}</span>` },
+    ],
+    summary: (c) => [badge(statusOf(c.kpi.savings.pct), `${fmtAED(c.savingsAED)} · ${fmtPct(c.kpi.savings.pct)}`)],
+  },
+  smo: {
+    title: 'SMO Cases', icon: 'steth',
+    subtitle: () => S.ui.lang === 'ar' ? 'سجل شهري لحالات الرأي الطبي الثاني.' : `Second Medical Opinion monthly log — target ${S.settings.monthlySmoTarget} cases/month.`,
+    fields: [
+      { name: 'date', label: 'Date', type: 'date' },
+      { name: 'claimId', label: 'Claim ID', type: 'text', placeholder: 'CLM-000000' },
+      { name: 'specialty', label: 'Specialty', type: 'text', placeholder: 'Cardiology' },
+      { name: 'outcome', label: 'Outcome', type: 'select', options: () => opt(['Approved', 'Modified', 'Rejected']) },
+      { name: 'notes', label: 'Notes', type: 'text', optional: true },
+    ],
+    cols: [
+      { h: 'Date', r: r => `<span class="font-medium">${fmtDate(r.date)}</span>` },
+      { h: 'Claim ID', r: r => `<span class="font-mono text-xs">${esc(r.claimId)}</span>` },
+      { h: 'Specialty', r: r => esc(r.specialty) },
+      { h: 'Outcome', r: r => `<span class="inline-flex px-2 py-0.5 rounded-md text-xs font-medium bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">${t(r.outcome)}</span>` },
+      { h: 'Notes', r: r => `<span class="text-slate-500">${esc(r.notes)}</span>` },
+    ],
+    summary: (c) => [badge(statusOf(c.kpi.smo.pct), `${c.smoCount} / ${S.settings.monthlySmoTarget} ${t('SMO cases')}`)],
+  },
+  quality: {
+    title: 'Quality & Disputes', icon: 'shield',
+    subtitle: () => S.ui.lang === 'ar' ? 'الحالات "قيد النقاش" مستبعدة من متوسط الجودة. انقر على الحالة لتبديلها. الصفوف المفتوحة لأكثر من 5 أيام مظللة بالأحمر.' : '“Under Discussion” audits are excluded from the QA average. Click a status pill to toggle it. Rows open more than 5 days are highlighted.',
+    fields: [
+      { name: 'date', label: 'Date', type: 'date' },
+      { name: 'claimId', label: 'Claim ID', type: 'text', placeholder: 'CLM-000000' },
+      { name: 'type', label: 'Type', type: 'select', options: () => opt(['Normal', 'Financial Leakage']) },
+      { name: 'score', label: 'QA Score %', type: 'number', min: 0, max: 100, step: 1 },
+      { name: 'status', label: 'Status', type: 'select', options: () => opt(['Final', 'Under Discussion']) },
+      { name: 'comment', label: 'Comment', type: 'text', optional: true },
+    ],
+    rowCls: r => isOverdue(r) ? 'bg-rose-50/70 dark:bg-rose-950/30' : '',
+    cols: [
+      { h: 'Date', r: r => `<span class="font-medium">${fmtDate(r.date)}</span>` },
+      { h: 'Claim ID', r: r => `<span class="font-mono text-xs">${esc(r.claimId)}</span>` },
+      { h: 'Type', r: r => r.type === 'Financial Leakage' ? badge('red', t('Financial Leakage')) : `<span class="text-slate-500">${t('Normal')}</span>` },
+      { h: 'QA Score %', r: r => `<span class="tabnum font-semibold ${r.status === 'Under Discussion' ? 'text-slate-400 line-through' : STATUS[statusOf(r.score / 100)].text}" ${r.status === 'Under Discussion' ? `title="${t('Excluded from QA average')}"` : ''}>${r.score}%</span>` },
+      { h: 'Status', r: r => `<button data-action="toggle-dispute" data-id="${r.id}" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold border transition ${r.status === 'Final' ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800' : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-800'}" title="Toggle">${ic('swap', 'w-3 h-3')}${t(r.status)}</button>` },
+      { h: 'Days Open', r: r => r.status !== 'Under Discussion' ? '<span class="text-slate-300 dark:text-slate-600">—</span>' : isOverdue(r) ? badge('red', `${daysOpen(r)} ${t('days')}`) : `<span class="tabnum text-slate-600 dark:text-slate-300">${daysOpen(r)} ${t('days')}</span>` },
+      { h: 'Comment', r: r => `<span class="text-slate-500">${esc(r.comment)}</span>` },
+    ],
+    summary: (c) => [badge(statusOf(c.qa), `QA ${fmtPct(c.qa, 1)}`), badge(c.leakage ? 'red' : 'green', `${c.leakage} ${t('Leakage')} · ${fmtPct(c.leakagePct, 2)}`), badge(c.overdue ? 'red' : 'none', `<bdi dir="ltr">${c.overdue} &gt; 5d</bdi>`)],
+  },
+  followups: {
+    title: 'Follow Ups (CC IP FU)', icon: 'check',
+    subtitle: () => S.ui.lang === 'ar' ? 'مهام متابعة المرضى الداخليين. نسبة المتابعة = المنجز ÷ (المنجز + الفائت).' : 'CC IP FU tasks. Follow-up % = Done ÷ (Done + Missed).',
+    fields: [
+      { name: 'date', label: 'Date', type: 'date' },
+      { name: 'ref', label: 'Task Ref', type: 'text', placeholder: 'CC IP FU-0000' },
+      { name: 'status', label: 'Status', type: 'select', options: () => opt(['Done', 'Missed']) },
+      { name: 'notes', label: 'Notes', type: 'text', optional: true },
+    ],
+    cols: [
+      { h: 'Date', r: r => `<span class="font-medium">${fmtDate(r.date)}</span>` },
+      { h: 'Task Ref', r: r => `<span class="font-mono text-xs">${esc(r.ref)}</span>` },
+      { h: 'Status', r: r => badge(r.status === 'Done' ? 'green' : 'red', t(r.status)) },
+      { h: 'Notes', r: r => `<span class="text-slate-500">${esc(r.notes)}</span>` },
+    ],
+    summary: (c) => [badge(statusOf(c.kpi.followups.pct), `${fmtPct(c.kpi.followups.pct, 1)} · ${c.fuDone} ${t('Done')} / ${c.fuMissed} ${t('Missed')}`)],
+  },
+  learning: {
+    title: 'Learning Hours', icon: 'book',
+    subtitle: () => S.ui.lang === 'ar' ? 'الاجتماعات والتدريب. الهدف الشهري في الإعدادات.' : `Meetings & training — monthly target ${S.settings.monthlyLearningTarget} hours.`,
+    fields: [
+      { name: 'date', label: 'Date', type: 'date' },
+      { name: 'category', label: 'Category', type: 'select', options: () => opt(['Biweekly Meeting', 'UAE Tuesday Meeting', 'Other']) },
+      { name: 'hours', label: 'Hours', type: 'number', min: 0, step: 0.25 },
+      { name: 'topic', label: 'Topic', type: 'text', optional: true },
+    ],
+    cols: [
+      { h: 'Date', r: r => `<span class="font-medium">${fmtDate(r.date)}</span>` },
+      { h: 'Category', r: r => `<span class="inline-flex px-2 py-0.5 rounded-md text-xs font-medium bg-brandteal/10 text-brandteal dark:text-teal-300">${t(r.category)}</span>` },
+      { h: 'Hours', r: r => `<span class="tabnum font-semibold">${fmtNum(r.hours)}</span>` },
+      { h: 'Topic', r: r => `<span class="text-slate-500">${esc(r.topic)}</span>` },
+    ],
+    summary: (c) => [badge(statusOf(c.kpi.learning.pct), `${fmtNum(c.hours)} / ${S.settings.monthlyLearningTarget} ${t('hours')}`)],
+  },
+  system: {
+    title: 'System Issues', icon: 'monitor',
+    subtitle: () => S.ui.lang === 'ar' ? 'حوادث تقنية المعلومات والبيانات التي غيرها مستخدم آخر والدقائق الضائعة.' : 'IT incidents and data changed by another user, with minutes lost.',
+    fields: [
+      { name: 'date', label: 'Date', type: 'date' },
+      { name: 'type', label: 'Issue Type', type: 'select', options: () => opt(['IT Incident', 'Data changed by another user']) },
+      { name: 'minutes', label: 'Minutes Lost', type: 'number', min: 0, step: 5 },
+      { name: 'description', label: 'Description', type: 'text', optional: true },
+    ],
+    cols: [
+      { h: 'Date', r: r => `<span class="font-medium">${fmtDate(r.date)}</span>` },
+      { h: 'Issue Type', r: r => badge(r.type === 'IT Incident' ? 'amber' : 'none', t(r.type)) },
+      { h: 'Minutes Lost', r: r => `<span class="tabnum font-semibold">${r.minutes}</span>` },
+      { h: 'Description', r: r => `<span class="text-slate-500">${esc(r.description)}</span>` },
+    ],
+    summary: (c) => [badge('none', `${c.itIncidents} ${t('IT incidents')}`), badge('none', `${c.dataChanged} ${t('Data changed by another user')}`), badge(c.minutesLost > 120 ? 'amber' : 'none', `${c.minutesLost} min`)],
+  },
+};
+
+function defaultDate() {
+  const y = S.settings.year, m = S.ui.month;
+  const today = new Date();
+  if (today.getFullYear() === y && today.getMonth() === m) return isoDate(today);
+  return `${y}-${pad(m + 1)}-01`;
+}
+function viewLog(key) {
+  const L = LOGS[key]; const id = activeId(); const mem = memberById(id); const m = S.ui.month;
+  const c = calc(id, m);
+  const rows = rowsFor(key, id, m).slice().sort((a, b) => b.date.localeCompare(a.date));
+  const field = (f) => {
+    const common = `id="f-${f.name}" name="${f.name}" class="${INPUT}" ${f.optional ? '' : 'required'}`;
+    let input;
+    if (f.type === 'select') input = `<select ${common}>${f.options().map(o => `<option value="${esc(o.v)}" ${key === 'savings' && f.name === 'country' && o.v === mem?.market ? 'selected' : ''}>${esc(t(o.l))}</option>`).join('')}</select>`;
+    else input = `<input ${common} type="${f.type}" ${f.type === 'date' ? `value="${defaultDate()}"` : ''} ${f.min != null ? `min="${f.min}"` : ''} ${f.max != null ? `max="${f.max}"` : ''} ${f.step != null ? `step="${f.step}"` : ''} placeholder="${esc(f.placeholder || '')}">`;
+    return `<div><label for="f-${f.name}" class="${LABEL}">${t(f.label)}</label>${input}</div>`;
+  };
+  const preview = L.preview ? `<div><span class="${LABEL}">${t('Converted (AED)')}</span><div id="aed-preview" class="h-10 px-3 rounded-lg bg-brandteal/10 border border-brandteal/20 text-brandteal dark:text-teal-300 font-bold tabnum flex items-center">AED 0</div></div>` : '';
+  const nCols = L.fields.length + (L.preview ? 1 : 0) + 1;
+  const gridCls = nCols >= 7 ? 'lg:grid-cols-7' : nCols === 6 ? 'lg:grid-cols-6' : 'lg:grid-cols-5';
+  return `
+  ${pageHeader(`<span class="inline-flex items-center gap-2.5"><span class="w-9 h-9 rounded-lg bg-brandteal/10 text-brandteal flex items-center justify-center">${ic(L.icon, 'w-5 h-5')}</span>${t(L.title)}</span>`, L.subtitle(), memberPicker() + monthPill())}
+  <div class="flex flex-wrap gap-2 mb-4">${L.summary(c).join('')}</div>
+  <form data-form="log" data-log="${key}" class="${CARD} p-4 sm:p-5 mb-6">
+    <p class="text-xs font-semibold uppercase tracking-wider text-brandteal mb-3">${t('Quick Add')}</p>
+    <div class="grid sm:grid-cols-2 ${gridCls} gap-3 items-end">
+      ${L.fields.map(field).join('')}${preview}
+      <button class="${BTN_P}">${ic('plus')}${t('Add entry')}</button>
+    </div>
+  </form>
+  <div class="${CARD} overflow-hidden">
+    <div class="overflow-x-auto thin-scroll max-h-[34rem] overflow-y-auto">
+      <table class="min-w-full text-sm">
+        <thead class="${THEAD} sticky top-0 z-10"><tr>${L.cols.map(c2 => `<th class="${TH}">${t(c2.h)}</th>`).join('')}<th class="${TH} text-end"></th></tr></thead>
+        <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+          ${rows.length ? rows.map(r => `<tr class="${L.rowCls ? L.rowCls(r) : ''} hover:bg-slate-50/80 dark:hover:bg-slate-800/40">${L.cols.map(c2 => `<td class="${TD}">${c2.r(r)}</td>`).join('')}
+            <td class="${TD} text-end"><button data-action="delete-row" data-log="${key}" data-id="${r.id}" class="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg text-xs font-semibold text-slate-500 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition" aria-label="${t('Delete')}">${ic('trash', 'w-3.5 h-3.5')}<span class="hidden sm:inline">${t('Delete')}</span></button></td></tr>`).join('')
+          : `<tr><td colspan="${L.cols.length + 1}" class="px-3 py-12 text-center text-slate-500">${t('No entries for this month yet.')}</td></tr>`}
+        </tbody>
+      </table>
+    </div>
+    <div class="px-4 py-2.5 text-xs text-slate-500 border-t border-slate-100 dark:border-slate-800">${rows.length} ${S.ui.lang === 'ar' ? 'إدخال' : 'entries'} · ${monthName(m)} ${S.settings.year}</div>
+  </div>`;
+}
+
+/* ============================================================
+   SETTINGS & TARGETS
+   ============================================================ */
+function viewSettings() {
+  const st = S.settings;
+  const wSum = sum(Object.values(st.weights));
+  const ok = Math.abs(wSum - 1) < 0.0001;
+  const num = (key, label, kind = 'num', step = 'any') => `<div><label class="${LABEL}" for="s-${key}">${t(label)}</label><input id="s-${key}" type="number" step="${step}" min="0" data-setting="${key}" data-kind="${kind}" value="${kind === 'pct' ? +(st[key] * 100).toFixed(2) : st[key]}" class="${INPUT}"></div>`;
+  return `
+  ${pageHeader(t('Settings & Targets'), S.ui.lang === 'ar' ? 'تُطبق التغييرات فورًا على كل الحسابات.' : 'Changes apply instantly to every calculation across all sheets.', isLeader() ? `<button data-action="restore-settings" class="${BTN_O} h-9">${t('Restore default settings')}</button><button data-action="load-sample" class="${BTN_O} h-9">${t('Load sample data')}</button>` : '')}
+  ${!isLeader() ? `<div class="mb-4 p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 dark:bg-amber-950/30 dark:border-amber-900 dark:text-amber-300 text-sm flex items-center gap-2">${ic('lock')}${S.ui.lang === 'ar' ? 'الإعدادات للقراءة فقط لدور أخصائي المطالبات.' : 'Settings are read-only in the Claims Specialist role.'}</div>` : ''}
+  <fieldset ${isLeader() ? '' : 'disabled'} class="grid xl:grid-cols-3 gap-6 disabled:opacity-70">
+    <div class="${CARD} p-5">
+      <h2 class="font-semibold text-navy dark:text-white mb-4">${t('Targets')}</h2>
+      <div class="grid sm:grid-cols-2 xl:grid-cols-1 gap-4">
+        ${num('year', 'Year', 'num', 1)}
+        ${num('dailyProductivityTarget', 'Daily productivity target (cases/day)', 'num', 1)}
+        ${num('halfDayFactor', 'Half-day factor', 'num', 0.05)}
+        ${num('monthlySavingsTarget', 'Monthly savings target (AED)', 'num', 1000)}
+        ${num('monthlySmoTarget', 'Monthly SMO target (cases)', 'num', 1)}
+        ${num('monthlyLearningTarget', 'Monthly learning target (hours)', 'num', 0.5)}
+        ${num('unplannedPenalty', 'Unplanned penalty (% per day)', 'pct', 1)}
+        ${num('greenThreshold', 'Green threshold (%)', 'pct', 1)}
+        ${num('yellowThreshold', 'Yellow threshold (%)', 'pct', 1)}
+      </div>
+    </div>
+    <div class="${CARD} p-5">
+      <div class="flex items-center justify-between mb-4"><h2 class="font-semibold text-navy dark:text-white">${t('KPI Weights')}</h2>${badge(ok ? 'green' : 'red', `${t('Weights sum')}: ${fmtPct(wSum, 1)}`)}</div>
+      ${!ok ? `<p class="mb-3 text-xs text-rose-600 dark:text-rose-400">${S.ui.lang === 'ar' ? 'يجب أن يكون مجموع الأوزان 100%.' : 'Weights must sum to 100%. Scores are still prorated on active weight.'}</p>` : ''}
+      <div class="space-y-3">
+        ${KPI_DEFS.map(({ key, label }) => `<div class="flex items-center gap-3"><label for="w-${key}" class="flex-1 text-sm font-medium">${t(label)}</label>
+          <div class="relative w-28"><input id="w-${key}" type="number" min="0" max="100" step="1" data-weight="${key}" value="${+(st.weights[key] * 100).toFixed(2)}" class="${INPUT} pe-8 text-end tabnum"><span class="absolute inset-y-0 end-3 flex items-center text-xs text-slate-400">%</span></div></div>
+          <div class="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"><div class="h-1.5 bg-brandteal rounded-full" style="width:${Math.min(100, st.weights[key] * 100)}%"></div></div>`).join('')}
+      </div>
+    </div>
+    <div class="${CARD} p-5">
+      <h2 class="font-semibold text-navy dark:text-white mb-4">${t('FX Rates to AED')}</h2>
+      <table class="w-full text-sm">
+        <thead><tr class="text-xs text-slate-500 dark:text-slate-400"><th class="text-start font-medium pb-2">${t('Country')}</th><th class="text-start font-medium pb-2">${t('Currency')}</th><th class="text-start font-medium pb-2">${t('Rate to AED')}</th></tr></thead>
+        <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+          ${Object.entries(st.fxRates).map(([k, v]) => `<tr><td class="py-2 font-medium">${esc(k)}</td><td class="py-2 text-slate-500 font-mono text-xs">${esc(v.currency)}</td><td class="py-2"><input type="number" step="0.0001" min="0" data-fx="${esc(k)}" value="${v.rate}" class="${INPUT} h-9 w-28 tabnum" aria-label="${esc(k)} ${t('Rate to AED')}" ${k === 'UAE' ? 'readonly' : ''}></td></tr>`).join('')}
+        </tbody>
+      </table>
+      <p class="mt-3 text-xs text-slate-500">${S.ui.lang === 'ar' ? 'الدولة الفارغة تُعامل كالإمارات (1.0).' : 'Blank country defaults to UAE (1.0).'}</p>
+    </div>
+  </fieldset>`;
+}
+
+/* ============================================================
+   CSV EXPORT
+   ============================================================ */
+function exportCSV() {
+  const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const p = (v) => v == null ? '' : (v * 100).toFixed(1) + '%';
+  let rows, name;
+  if (S.ui.tab === 'team' && isLeader()) {
+    const m = S.ui.month;
+    rows = [['Specialist', 'Market', 'Productivity %', 'Savings (AED)', 'SMO', 'Quality %', 'Leakage', 'Disputes >5d', 'Follow-up %', 'Unplanned Days', 'Learning (h)', 'Total Score', 'Status']];
+    S.team.forEach(mem => { const c = calc(mem.id, m); rows.push([mem.name, mem.market, p(c.kpi.productivity.pct), Math.round(c.savingsAED), c.smoCount, p(c.qa), c.leakage, c.overdue, p(c.kpi.followups.pct), c.unplanned, c.hours, p(c.total), STATUS[statusOf(c.total)].label]); });
+    name = `NEXtCARE_Team_Scorecard_${MONTHS_EN[m]}_${S.settings.year}.csv`;
+  } else {
+    const id = activeId(); const mem = memberById(id) || { name: SESSION.name };
+    rows = [['Specialist', 'Month', ...KPI_DEFS.map(k => k.label + ' %'), 'Cases Done', 'Savings (AED)', 'SMO', 'Leakage', 'Disputes >5d', 'Learning (h)', 'Active Weight', 'Total Score', 'Status']];
+    MONTHS_EN.forEach((mn, i) => { const c = calc(id, i); rows.push([mem.name, `${mn} ${S.settings.year}`, ...KPI_DEFS.map(k => p(c.kpi[k.key].pct)), c.casesDone, Math.round(c.savingsAED), c.smoCount, c.leakage, c.overdue, c.hours, p(c.activeWeight), p(c.total), STATUS[statusOf(c.total)].label]); });
+    name = `NEXtCARE_Scorecard_${mem.name.replace(/\s+/g, '_')}_${S.settings.year}.csv`;
+  }
+  const csv = '\uFEFF' + rows.map(r => r.map(q).join(',')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  toast(`${S.ui.lang === 'ar' ? 'تم التصدير' : 'Exported'} ${name}`, 'success');
+}
+
+/* ============================================================
+   RENDER
+   ============================================================ */
+function applyChrome() {
+  const html = document.documentElement;
+  html.classList.toggle('dark', S.ui.theme === 'dark');
+  html.lang = S.ui.lang === 'ar' ? 'ar' : 'en';
+  html.dir = S.ui.lang === 'ar' ? 'rtl' : 'ltr';
+}
+function render() {
+  const ae = document.activeElement; const focusId = ae && ae.id;
+  applyChrome();
+  $('#app').innerHTML = PHASE === 'app' ? viewShell() : PHASE === 'signin' ? viewSignIn() : viewStatus();
+  if (focusId) { const el = document.getElementById(focusId); if (el && el !== document.body) el.focus({ preventScroll: true }); }
+  if (PHASE === 'app' && LOGS[S.ui.tab] && LOGS[S.ui.tab].preview) updatePreview();
+}
+function updatePreview() {
+  const c = $('#f-country'), a = $('#f-amount'), out = $('#aed-preview');
+  if (!c || !a || !out) return;
+  const fx = fxOf(c.value);
+  out.textContent = 'AED ' + nf1.format((parseFloat(a.value) || 0) * fx.rate);
+  a.placeholder = fx.currency;
+}
+
+/* ============================================================
+   EVENTS
+   ============================================================ */
+const randomPassword = () => { const c = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'; const a = new Uint32Array(10); crypto.getRandomValues(a); return Array.from(a, n => c[n % c.length]).join(''); };
+// Two-step confirm without a blocking dialog: first click arms the button for 4 seconds.
+function armed(el) {
+  if (el.dataset.armed) return true;
+  el.dataset.armed = '1'; const old = el.innerHTML; el.innerHTML = t('Click again to confirm');
+  el.classList.add('!bg-rose-600', '!text-white', '!w-auto', 'px-3');
+  setTimeout(() => { if (el.isConnected) { delete el.dataset.armed; el.innerHTML = old; el.classList.remove('!bg-rose-600', '!text-white', '!w-auto', 'px-3'); } }, 4000);
+  return false;
+}
+
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('[data-action]');
+  if (!el) return;
+  const a = el.dataset.action;
+  switch (a) {
+    case 'toggle-lang': S.ui.lang = S.ui.lang === 'ar' ? 'en' : 'ar'; save(); render(); break;
+    case 'toggle-theme': S.ui.theme = S.ui.theme === 'dark' ? 'light' : 'dark'; save(); render(); break;
+    case 'toggle-pw': {
+      const pw = $('#password'); const show = pw.type === 'password'; pw.type = show ? 'text' : 'password'; el.textContent = t(show ? 'Hide' : 'Show'); break;
+    }
+    case 'forgot': {
+      const email = $('#email')?.value.trim();
+      if (!email) { toast(t('Enter your email first, then click "Forgot password?".'), 'warn'); $('#email')?.focus(); break; }
+      FB.resetPassword(email).catch(() => {}).finally(() => toast(t('If this email has an account, a reset link was sent to it.'), 'info'));
+      break;
+    }
+    case 'sign-out': FB.signOut().then(() => toast(t('Signed out'), 'info')); break;
+    case 'retry': location.reload(); break;
+    case 'claim-admin': {
+      const name = $('#claim-name')?.value.trim() || CURRENT_USER.email.split('@')[0];
+      el.disabled = true;
+      FB.claimAdmin(CURRENT_USER, name).then(() => startSession(CURRENT_USER, true)).catch(e => { el.disabled = false; toast(errText(e), 'error'); });
+      break;
+    }
+    case 'gen-pass': { const p = $('#mpass'); if (p) { p.value = randomPassword(); p.focus(); p.select(); } break; }
+    case 'remove-member': {
+      if (!armed(el)) break;
+      const idx = S.team.findIndex(m => m.id === el.dataset.id); if (idx < 0) break;
+      const [mem] = S.team.splice(idx, 1);
+      if (S.ui.activeMember === mem.id) S.ui.activeMember = S.team[0]?.id || null;
+      save(); render();
+      persist(FB.removeMember(mem.id), () => S.team.splice(idx, 0, mem)).then(ok => ok && toast(`${t('Remove access')}: ${mem.name}`, 'success'));
+      break;
+    }
+    case 'load-sample': {
+      if (!S.team.length) { toast(t('Add your first team member to start.'), 'warn'); break; }
+      if (!armed(el)) break;
+      const logs = seed(S.team, S.settings.year);
+      const rows = []; Object.entries(logs).forEach(([log, arr]) => arr.forEach(r => rows.push(toDoc(log, r))));
+      el.disabled = true; toast(`${t('Saving…')} (${rows.length})`, 'info');
+      FB.importEntries(rows).then(async () => { await reloadData(await FB.profile(SESSION.uid)); S.ui.month = 2; save(); render(); toast(S.ui.lang === 'ar' ? 'تم تحميل البيانات التجريبية' : 'Sample data loaded for Jan–Mar', 'success'); })
+        .catch(e => { el.disabled = false; toast(errText(e), 'error'); });
+      break;
+    }
+    case 'nav': S.ui.tab = el.dataset.tab; S.ui.drawer = false; save(); render(); window.scrollTo({ top: 0 }); break;
+    case 'drawer-open': S.ui.drawer = true; render(); break;
+    case 'drawer-close': S.ui.drawer = false; render(); break;
+    case 'inspect': S.ui.activeMember = el.dataset.id; S.ui.tab = el.dataset.goto || 'dashboard'; save(); render(); window.scrollTo({ top: 0 }); break;
+    case 'set-month': S.ui.month = +el.dataset.m; save(); render(); break;
+    case 'export-csv': exportCSV(); break;
+    case 'add-member': openAddMember(); break;
+    case 'modal-close': closeModal(); break;
+    case 'toggle-dispute': {
+      const r = S.logs.quality.find(x => x.id === el.dataset.id);
+      if (r) {
+        const prev = r.status; r.status = prev === 'Final' ? 'Under Discussion' : 'Final'; save(); render();
+        persist(FB.updateEntry(r.id, { status: r.status }), () => { r.status = prev; }).then(ok => ok && toast(`${r.claimId} → ${t(r.status)}`, 'info'));
+      }
+      break;
+    }
+    case 'delete-row': {
+      const log = el.dataset.log; const arr = S.logs[log]; const idx = arr.findIndex(x => x.id === el.dataset.id);
+      if (idx < 0) break;
+      const [removed] = arr.splice(idx, 1); save(); render();
+      persist(FB.deleteEntry(removed.id), () => arr.splice(idx, 0, removed)).then(ok => ok && toast(t('Entry deleted'), 'warn', { label: t('Undo'), fn: () => {
+        arr.splice(Math.min(idx, arr.length), 0, removed); save(); render();
+        persist(FB.setEntry(removed.id, toDoc(log, removed)), () => { const i = arr.indexOf(removed); if (i >= 0) arr.splice(i, 1); });
+      } }));
+      break;
+    }
+    case 'restore-settings': {
+      const prev = clone(S.settings); S.settings = clone(DEFAULT_SETTINGS); save(); render();
+      persist(FB.saveSettings(S.settings), () => { S.settings = prev; }).then(ok => ok && toast(t('Settings saved'), 'success', { label: t('Undo'), fn: () => { S.settings = prev; save(); render(); persist(FB.saveSettings(prev)); } }));
+      break;
+    }
+  }
+});
+
+document.addEventListener('submit', (e) => {
+  const form = e.target.closest('form[data-form]');
+  if (!form) return;
+  e.preventDefault();
+  const fd = Object.fromEntries(new FormData(form).entries());
+  const kind = form.dataset.form;
+  if (kind === 'signin') {
+    const err = $('#signin-err'); const btn = $('#signin-btn');
+    const email = (fd.email || '').trim();
+    const showErr = (m) => { err.textContent = m; err.classList.remove('hidden'); };
+    if (!email || !fd.password) { showErr(t('Please enter your email and password.')); return; }
+    err.classList.add('hidden'); btn.disabled = true; btn.textContent = t('Signing in…');
+    S.ui.lastEmail = email; save();
+    FB.signIn(email, fd.password, !!fd.remember).catch(e => { btn.disabled = false; btn.textContent = t('Sign In to Portal'); showErr(errText(e)); $('#password').value = ''; $('#password').focus(); });
+  } else if (kind === 'member') {
+    const err = $('#member-err'); const btn = $('#member-btn');
+    const name = (fd.name || '').trim(), email = (fd.email || '').trim(), password = fd.password || '';
+    const showErr = (m) => { err.textContent = m; err.classList.remove('hidden'); };
+    if (!name || !email) { showErr(S.ui.lang === 'ar' ? 'الاسم والبريد مطلوبان' : 'Name and email are required'); return; }
+    if (password.length < 6) { showErr(t('Password must be at least 6 characters.')); return; }
+    btn.disabled = true;
+    FB.createMember({ email, password, name, market: fd.market, role: fd.role }).then(m => {
+      if (m.role === 'specialist') { S.team.push({ id: m.id, name: m.name, market: m.market, email: m.email }); if (!S.ui.activeMember) S.ui.activeMember = m.id; }
+      save(); closeModal(); render();
+      toast(`${t('Account created')}: ${email}`, 'success');
+    }).catch(e => { btn.disabled = false; showErr(errText(e)); });
+  } else if (kind === 'log') {
+    const log = form.dataset.log; const L = LOGS[log];
+    const row = { memberId: activeId() };
+    if (!row.memberId) { toast(t('Add your first team member to start.'), 'warn'); return; }
+    for (const f of L.fields) {
+      let v = (fd[f.name] ?? '').toString().trim();
+      if (!f.optional && v === '') { toast(`${t(f.label)} — ${S.ui.lang === 'ar' ? 'مطلوب' : 'required'}`, 'error'); form.querySelector(`[name="${f.name}"]`)?.focus(); return; }
+      if (f.type === 'number') { v = parseFloat(v); if (isNaN(v) || v < 0 || (f.max != null && v > f.max)) { toast(`${t(f.label)} — ${S.ui.lang === 'ar' ? 'قيمة غير صالحة' : 'invalid value'}`, 'error'); return; } }
+      row[f.name] = v;
+    }
+    if (log === 'productivity' && row.dayType !== 'Half Day' && row.dayType !== 'Unpaid Leave') row.planned = row.planned || 'Yes';
+    const btn = form.querySelector('button:not([type=button])'); if (btn) btn.disabled = true;
+    FB.addEntry(toDoc(log, row)).then(newId => {
+      row.id = newId;
+      S.logs[log].push(row); S.logs[log].sort((a, b) => a.date.localeCompare(b.date));
+      save();
+      const d = parseDate(row.date);
+      const other = d.getFullYear() !== S.settings.year || d.getMonth() !== S.ui.month;
+      render();
+      toast(other ? `${t('Entry added')} → ${monthName(d.getMonth())} ${d.getFullYear()}` : t('Entry added'), 'success');
+    }).catch(e => { if (btn) btn.disabled = false; toast(errText(e), 'error'); });
+  }
+});
+
+document.addEventListener('change', (e) => {
+  const el = e.target;
+  const ch = el.dataset.change;
+  if (ch === 'month') { S.ui.month = +el.value; save(); render(); return; }
+  if (ch === 'member') { S.ui.activeMember = el.value; save(); render(); return; }
+  if (ch === 'market') { S.ui.market = el.value; save(); render(); return; }
+  if (ch === 'status') { S.ui.status = el.value; save(); render(); return; }
+  const commit = () => { save(); setTimeout(render, 0); persist(FB.saveSettings(S.settings)).then(ok => ok && toast(t('Settings saved'), 'success')); };
+  if (el.dataset.setting) {
+    let v = parseFloat(el.value);
+    if (isNaN(v) || v < 0) { toast(S.ui.lang === 'ar' ? 'قيمة غير صالحة' : 'Invalid value', 'error'); render(); return; }
+    if (el.dataset.kind === 'pct') v /= 100;
+    if (el.dataset.setting === 'year') v = Math.round(v);
+    S.settings[el.dataset.setting] = v; commit(); return;
+  }
+  if (el.dataset.weight) {
+    const v = parseFloat(el.value);
+    if (isNaN(v) || v < 0 || v > 100) { toast(S.ui.lang === 'ar' ? 'قيمة غير صالحة' : 'Invalid value', 'error'); render(); return; }
+    S.settings.weights[el.dataset.weight] = v / 100; commit(); return;
+  }
+  if (el.dataset.fx) {
+    const v = parseFloat(el.value);
+    if (isNaN(v) || v <= 0) { toast(S.ui.lang === 'ar' ? 'قيمة غير صالحة' : 'Invalid value', 'error'); render(); return; }
+    S.settings.fxRates[el.dataset.fx].rate = v; commit(); return;
+  }
+  if (el.id === 'f-country') updatePreview();
+});
+
+document.addEventListener('input', (e) => {
+  const el = e.target;
+  if (el.dataset.search === 'team') {
+    const q = el.value.trim().toLowerCase();
+    document.querySelectorAll('tr[data-name]').forEach(tr => { tr.style.display = !q || tr.dataset.name.includes(q) ? '' : 'none'; });
+  }
+  if (el.id === 'f-amount' || el.id === 'f-country') updatePreview();
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') { if ($('#modal').innerHTML) closeModal(); else if (S.ui.drawer) { S.ui.drawer = false; render(); } }
+});
+
+/* ============================================================
+   BOOT
+   ============================================================ */
+async function startSession(user, fresh) {
+  CURRENT_USER = user; PHASE = 'loading'; render();
+  try {
+    const prof = await FB.profile(user.uid);
+    if (!prof) { PHASE = (await FB.adminExists()) ? 'noaccess' : 'claim'; render(); return; }
+    SESSION = { uid: user.uid, email: user.email, name: prof.name || user.email, role: prof.role === 'leader' ? 'leader' : 'specialist' };
+    await reloadData(prof);
+    if (fresh) S.ui.tab = isLeader() ? 'team' : 'dashboard';
+    PHASE = 'app'; save(); render();
+  } catch (e) { console.error(e); PHASE = 'error'; PHASE_MSG = errText(e); render(); }
+}
+function boot() {
+  applyChrome();
+  const cfg = window.FIREBASE_CONFIG;
+  if (!window.FB || !cfg || !cfg.apiKey || /PASTE|YOUR_/i.test(cfg.apiKey)) { PHASE = 'noconfig'; render(); return; }
+  try { FB.init(cfg); } catch (e) { PHASE = 'noconfig'; PHASE_MSG = e.message; render(); return; }
+  render();
+  let firstAuth = true;
+  FB.onAuth(user => {
+    const fresh = !firstAuth; firstAuth = false;
+    if (!user) { $('#toasts').innerHTML = ''; SESSION = null; CURRENT_USER = null; S.team = []; S.logs = emptyLogs(); PHASE = 'signin'; render(); return; }
+    startSession(user, fresh);
+  });
+}
+boot();
+render();
+})();
+</script>
+</body>
+</html>

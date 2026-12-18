@@ -1,0 +1,10 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+html { font-family: 'Inter', 'IBM Plex Sans Arabic', system-ui, sans-serif; }
+.tabnum { font-variant-numeric: tabular-nums; }
+.thin-scroll::-webkit-scrollbar { height: 8px; width: 8px; }
+.thin-scroll::-webkit-scrollbar-thumb { background: rgba(100,116,139,.35); border-radius: 8px; }
+@keyframes toastIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.toast-in { animation: toastIn .18s ease-out; }
+input[type=number]::-webkit-inner-spin-button { opacity: .5; }
