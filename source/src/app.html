@@ -426,6 +426,20 @@ const STATUS = {
   none: { label: 'No data', badge: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400', bar: 'bg-slate-300 dark:bg-slate-700', text: 'text-slate-500 dark:text-slate-400' },
 };
 
+// Approved / Pended / Denied totals from the daily sheets of the given Productivity rows.
+function decisionTotals(prod) {
+  const t0 = { approved: 0, pended: 0, denied: 0, other: 0, sheets: 0 };
+  prod.forEach(r => {
+    if (!r.fileDecisions) return;
+    t0.sheets++;
+    Object.entries(r.fileDecisions).forEach(([k, n]) => {
+      const key = /^approv/i.test(k) ? 'approved' : /^pend/i.test(k) ? 'pended' : /^den/i.test(k) ? 'denied' : 'other';
+      t0[key] += +n || 0;
+    });
+  });
+  return t0;
+}
+const decNum = (dec, k, cls = '') => dec.sheets ? `<span class="tabnum ${cls}">${nf0.format(dec[k])}</span>` : '<span class="text-slate-300 dark:text-slate-600">—</span>';
 function calc(mid, m, d = null) {
   const st = S.settings;
   const per = d == null ? 1 : 1 / workdays(S.ui.year, m);
@@ -433,6 +447,7 @@ function calc(mid, m, d = null) {
   const casesDone = sum(prod, r => +r.cases || 0);
   const targetCases = sum(prod, r => st.dailyProductivityTarget * dayFactor(r.dayType));
   const unplanned = prod.filter(isUnplanned).length;
+  const dec = decisionTotals(prod);
   const sav = rowsFor('savings', mid, m, d);
   const savingsAED = sum(sav, toAED);
   const smo = rowsFor('smo', mid, m, d);
@@ -465,7 +480,7 @@ function calc(mid, m, d = null) {
   });
   return {
     kpi, earned, activeWeight, total: activeWeight > 0 ? earned / activeWeight : null,
-    casesDone, targetCases, unplanned, savingsAED, savingsCount: sav.length, smoCount: smo.length, qa, leakage,
+    casesDone, targetCases, unplanned, dec, savingsAED, savingsCount: sav.length, smoCount: smo.length, qa, leakage,
     leakagePct: casesDone ? leakage / casesDone : null, overdue, underDiscussion, qCount: q.length,
     fuDone, fuMissed, hours,
     itIncidents: sys.filter(r => r.type === 'IT Incident').length,
@@ -908,7 +923,7 @@ function viewTeam() {
       <table class="min-w-full text-sm">
         <thead class="${THEAD}"><tr>
           <th class="${TH} sticky start-0 z-10 bg-navy dark:bg-slate-800">${t('Specialist')}</th>
-          ${['Market', 'Role', 'Productivity %', 'Savings (AED)', 'SMO', 'Quality %', 'Leakage', 'Disputes (>5d)', 'Follow-up %', 'Unplanned Days', 'Learning', 'Total Score', 'Status', ''].map(h => `<th class="${TH}">${t(h)}</th>`).join('')}
+          ${['Market', 'Role', 'Productivity %', 'Approved', 'Pended', 'Denied', 'Savings (AED)', 'SMO', 'Quality %', 'Leakage', 'Disputes (>5d)', 'Follow-up %', 'Unplanned Days', 'Learning', 'Total Score', 'Status', ''].map(h => `<th class="${TH}">${t(h)}</th>`).join('')}
         </tr></thead>
         <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
           ${rows.length ? rows.map(({ mem, c }) => `
@@ -918,6 +933,9 @@ function viewTeam() {
             <td class="${TD} text-slate-500 dark:text-slate-400">${esc(mem.market)}</td>
             <td class="${TD}">${roleCell(mem)}</td>
             <td class="${TD}">${cell(c.kpi.productivity.pct)}</td>
+            <td class="${TD}">${decNum(c.dec, 'approved', 'text-emerald-700 dark:text-emerald-300 font-semibold')}</td>
+            <td class="${TD}">${decNum(c.dec, 'pended', 'text-amber-700 dark:text-amber-300 font-semibold')}</td>
+            <td class="${TD}">${decNum(c.dec, 'denied', 'text-rose-700 dark:text-rose-300 font-semibold')}</td>
             <td class="${TD} tabnum">${nf0.format(c.savingsAED)}</td>
             <td class="${TD} tabnum">${c.smoCount}</td>
             <td class="${TD}">${cell(c.qa)}</td>
@@ -930,7 +948,7 @@ function viewTeam() {
             <td class="${TD}">${statusBadge(c.total)}</td>
             <td class="${TD}"><button data-action="inspect" data-id="${mem.id}" class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-navy dark:text-slate-200 hover:bg-navy hover:text-white hover:border-navy transition">${ic('eye', 'w-3.5 h-3.5')}${t('Inspect Sheet')}</button>
               ${isOwner() ? `<button data-action="remove-member" data-id="${mem.id}" class="ms-1 inline-flex items-center justify-center h-8 w-8 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition" title="${t('Remove access')}" aria-label="${t('Remove access')}: ${esc(mem.name)}">${ic('trash', 'w-3.5 h-3.5')}</button>` : ''}</td>
-          </tr>`).join('') : `<tr><td colspan="15" class="px-3 py-10 text-center text-slate-500">${t('No entries for this month yet.')}</td></tr>`}
+          </tr>`).join('') : `<tr><td colspan="18" class="px-3 py-10 text-center text-slate-500">${t('No entries for this month yet.')}</td></tr>`}
         </tbody>
       </table>
     </div>
@@ -976,6 +994,23 @@ function kpiActualTarget(key, k) {
     case 'schedule': return [`${k.actual} ${t('Unplanned')}`, '0'];
     case 'learning': return [`${fmtNum(k.actual)} h`, `${fmtNum(k.target)} h`];
   }
+}
+function decisionCard(c) {
+  const d = c.dec; const tot = d.approved + d.pended + d.denied + d.other;
+  const pct = (n) => tot ? `${Math.round(n / tot * 100)}%` : '';
+  const tile = (label, n, cls, bar) => `<div class="p-4 rounded-xl border border-slate-200 dark:border-slate-800">
+      <p class="text-xs font-semibold uppercase tracking-wider text-slate-500">${label}</p>
+      <p class="mt-1 text-2xl font-bold tabnum ${cls}">${d.sheets ? nf0.format(n) : '—'} <span class="text-sm font-semibold text-slate-400">${d.sheets && bar ? pct(n) : ''}</span></p>
+      ${bar && tot ? `<div class="mt-2 h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"><div class="h-full ${bar}" style="width:${n / tot * 100}%"></div></div>` : ''}</div>`;
+  return `<div class="${CARD} p-5 mb-6">
+    <div class="flex flex-wrap items-baseline justify-between gap-2"><h2 class="font-semibold text-navy dark:text-white">Cases by decision · ${esc(periodLabel())}</h2>
+      <span class="text-xs text-slate-500">From the approved daily sheets${d.sheets ? ` (${d.sheets} day${d.sheets === 1 ? '' : 's'})` : ''}</span></div>
+    <div class="mt-4 grid grid-cols-2 lg:grid-cols-4 gap-3">
+      ${tile('Total cases', tot, 'text-navy dark:text-white', '')}
+      ${tile('Approved', d.approved, 'text-emerald-700 dark:text-emerald-300', 'bg-emerald-500')}
+      ${tile('Pended', d.pended, 'text-amber-700 dark:text-amber-300', 'bg-amber-500')}
+      ${tile('Denied', d.denied, 'text-rose-700 dark:text-rose-300', 'bg-rose-500')}
+    </div></div>`;
 }
 function viewDashboard() {
   const id = activeId(); const mem = memberById(id); const m = S.ui.month;
@@ -1038,6 +1073,7 @@ function viewDashboard() {
     </div>
   </div>
 
+  ${decisionCard(c)}
   <div class="grid lg:grid-cols-5 gap-6">
     <div class="${CARD} p-5 lg:col-span-2">
       <h2 class="font-semibold text-navy dark:text-white">${S.ui.mode === 'day' ? 'Quality & System Detail (Selected Day)' : t('Quality & System Detail (Selected Month)')}</h2>
@@ -1065,7 +1101,7 @@ function viewMonthly() {
   const data = MONTHS_EN.map((_, i) => calc(id, i));
   const y = ytd(id, 11);
   const cell = (p) => p == null ? '<span class="text-slate-300 dark:text-slate-600">—</span>' : `<span class="tabnum font-semibold ${STATUS[statusOf(p)].text}">${fmtPct(p)}</span>`;
-  const heads = ['Month', 'Productivity', 'Savings (AED)', 'Savings', 'SMO', 'Quality', 'Follow ups', 'Schedule adherence', 'Learning hours', 'Leakage', 'Total Score', 'Status'];
+  const heads = ['Month', 'Productivity', 'Cases', 'Approved', 'Pended', 'Denied', 'Savings (AED)', 'Savings', 'SMO', 'Quality', 'Follow ups', 'Schedule adherence', 'Learning hours', 'Leakage', 'Total Score', 'Status'];
   return `
   ${pageHeader(t('Monthly Overview'), `${esc(mem?.name || '')} — ${t('Automatic 12-month roll-up of every KPI for the selected specialist.')}`, memberPicker() + `<span class="inline-flex items-center h-9 px-3 rounded-full text-sm font-semibold ${STATUS[statusOf(y.avg)].badge}">${t('YTD')}: ${fmtPct(y.avg, 1)}</span>`)}
   <div class="${CARD} overflow-hidden">
@@ -1076,6 +1112,10 @@ function viewMonthly() {
           ${data.map((c, i) => `<tr data-action="set-month" data-m="${i}" class="cursor-pointer ${i === S.ui.month ? 'bg-brandteal/10 dark:bg-brandteal/15' : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'}">
             <td class="${TD} font-semibold ${i === S.ui.month ? 'text-brandteal' : ''}">${monthName(i)} ${S.ui.year}</td>
             <td class="${TD}">${cell(c.kpi.productivity.pct)}</td>
+            <td class="${TD} tabnum">${c.casesDone || '—'}</td>
+            <td class="${TD}">${decNum(c.dec, 'approved', 'text-emerald-700 dark:text-emerald-300 font-semibold')}</td>
+            <td class="${TD}">${decNum(c.dec, 'pended', 'text-amber-700 dark:text-amber-300 font-semibold')}</td>
+            <td class="${TD}">${decNum(c.dec, 'denied', 'text-rose-700 dark:text-rose-300 font-semibold')}</td>
             <td class="${TD} tabnum">${c.savingsCount ? nf0.format(c.savingsAED) : '—'}</td>
             <td class="${TD}">${cell(c.kpi.savings.pct)}</td>
             <td class="${TD} tabnum">${c.smoCount || '—'}</td>
@@ -1091,7 +1131,8 @@ function viewMonthly() {
           <td class="${TD} text-navy dark:text-white">${t('YTD')}</td>
           ${(() => {
             const a = (f) => avg(data.map(f).filter(v => v != null));
-            return `<td class="${TD}">${cell(a(c => c.kpi.productivity.pct))}</td><td class="${TD} tabnum">${nf0.format(sum(data, c => c.savingsAED))}</td><td class="${TD}">${cell(a(c => c.kpi.savings.pct))}</td><td class="${TD} tabnum">${sum(data, c => c.smoCount)}</td><td class="${TD}">${cell(a(c => c.kpi.quality.pct))}</td><td class="${TD}">${cell(a(c => c.kpi.followups.pct))}</td><td class="${TD}">${cell(a(c => c.kpi.schedule.pct))}</td><td class="${TD} tabnum">${fmtNum(sum(data, c => c.hours))}h</td><td class="${TD} tabnum">${sum(data, c => c.leakage)}</td><td class="${TD} tabnum">${fmtPct(y.avg, 1)}</td><td class="${TD}">${statusBadge(y.avg)}</td>`;
+            const yd = { approved: sum(data, c => c.dec.approved), pended: sum(data, c => c.dec.pended), denied: sum(data, c => c.dec.denied), sheets: sum(data, c => c.dec.sheets) };
+            return `<td class="${TD}">${cell(a(c => c.kpi.productivity.pct))}</td><td class="${TD} tabnum">${nf0.format(sum(data, c => c.casesDone))}</td><td class="${TD}">${decNum(yd, 'approved')}</td><td class="${TD}">${decNum(yd, 'pended')}</td><td class="${TD}">${decNum(yd, 'denied')}</td><td class="${TD} tabnum">${nf0.format(sum(data, c => c.savingsAED))}</td><td class="${TD}">${cell(a(c => c.kpi.savings.pct))}</td><td class="${TD} tabnum">${sum(data, c => c.smoCount)}</td><td class="${TD}">${cell(a(c => c.kpi.quality.pct))}</td><td class="${TD}">${cell(a(c => c.kpi.followups.pct))}</td><td class="${TD}">${cell(a(c => c.kpi.schedule.pct))}</td><td class="${TD} tabnum">${fmtNum(sum(data, c => c.hours))}h</td><td class="${TD} tabnum">${sum(data, c => c.leakage)}</td><td class="${TD} tabnum">${fmtPct(y.avg, 1)}</td><td class="${TD}">${statusBadge(y.avg)}</td>`;
           })()}
         </tr></tfoot>
       </table>
@@ -1283,7 +1324,8 @@ const LOGS = {
       { h: 'Achievement %', r: r => { const tg = S.settings.dailyProductivityTarget * dayFactor(r.dayType); return tg ? `<span class="tabnum font-semibold ${STATUS[statusOf(r.cases / tg)].text}">${fmtPct(r.cases / tg)}</span>` : '<span class="text-slate-300">—</span>'; } },
       { h: 'Notes', r: r => `<span class="text-slate-500">${esc(r.notes)}</span>` },
     ],
-    summary: (c) => [badge(statusOf(c.kpi.productivity.pct), `${t('Productivity')} ${fmtPct(c.kpi.productivity.pct, 1)}`), badge(c.unplanned ? 'amber' : 'green', `${c.unplanned} ${t('Unplanned')}`)],
+    summary: (c) => [badge(statusOf(c.kpi.productivity.pct), `${t('Productivity')} ${fmtPct(c.kpi.productivity.pct, 1)}`), badge(c.unplanned ? 'amber' : 'green', `${c.unplanned} ${t('Unplanned')}`),
+      ...(c.dec.sheets ? [badge('green', `Approved ${nf0.format(c.dec.approved)}`), badge('amber', `Pended ${nf0.format(c.dec.pended)}`), badge('red', `Denied ${nf0.format(c.dec.denied)}`)] : [])],
   },
   savings: {
     title: 'Savings Tracker', icon: 'coins',
@@ -1586,13 +1628,13 @@ function exportCSV() {
   let rows, name;
   if (S.ui.tab === 'team' && isReviewer()) {
     const m = S.ui.month;
-    rows = [['Specialist', 'Market', 'Productivity %', 'Savings (AED)', 'SMO', 'Quality %', 'Leakage', 'Disputes >5d', 'Follow-up %', 'Unplanned Days', 'Learning (h)', 'Total Score', 'Status']];
-    S.team.forEach(mem => { const c = calc(mem.id, m, curDay()); rows.push([mem.name, mem.market, p(c.kpi.productivity.pct), Math.round(c.savingsAED), c.smoCount, p(c.qa), c.leakage, c.overdue, p(c.kpi.followups.pct), c.unplanned, c.hours, p(c.total), STATUS[statusOf(c.total)].label]); });
+    rows = [['Specialist', 'Market', 'Productivity %', 'Cases', 'Approved', 'Pended', 'Denied', 'Savings (AED)', 'SMO', 'Quality %', 'Leakage', 'Disputes >5d', 'Follow-up %', 'Unplanned Days', 'Learning (h)', 'Total Score', 'Status']];
+    S.team.forEach(mem => { const c = calc(mem.id, m, curDay()); rows.push([mem.name, mem.market, p(c.kpi.productivity.pct), c.casesDone, c.dec.approved, c.dec.pended, c.dec.denied, Math.round(c.savingsAED), c.smoCount, p(c.qa), c.leakage, c.overdue, p(c.kpi.followups.pct), c.unplanned, c.hours, p(c.total), STATUS[statusOf(c.total)].label]); });
     name = `NEXtCARE_Team_Scorecard_${S.ui.mode === 'day' ? pad(S.ui.day) + '_' : ''}${MONTHS_EN[m]}_${S.ui.year}.csv`;
   } else {
     const id = activeId(); const mem = memberById(id) || { name: SESSION.name };
-    rows = [['Specialist', 'Month', ...KPI_DEFS.map(k => k.label + ' %'), 'Cases Done', 'Savings (AED)', 'SMO', 'Leakage', 'Disputes >5d', 'Learning (h)', 'Active Weight', 'Total Score', 'Status']];
-    MONTHS_EN.forEach((mn, i) => { const c = calc(id, i); rows.push([mem.name, `${mn} ${S.ui.year}`, ...KPI_DEFS.map(k => p(c.kpi[k.key].pct)), c.casesDone, Math.round(c.savingsAED), c.smoCount, c.leakage, c.overdue, c.hours, p(c.activeWeight), p(c.total), STATUS[statusOf(c.total)].label]); });
+    rows = [['Specialist', 'Month', ...KPI_DEFS.map(k => k.label + ' %'), 'Cases Done', 'Approved', 'Pended', 'Denied', 'Savings (AED)', 'SMO', 'Leakage', 'Disputes >5d', 'Learning (h)', 'Active Weight', 'Total Score', 'Status']];
+    MONTHS_EN.forEach((mn, i) => { const c = calc(id, i); rows.push([mem.name, `${mn} ${S.ui.year}`, ...KPI_DEFS.map(k => p(c.kpi[k.key].pct)), c.casesDone, c.dec.approved, c.dec.pended, c.dec.denied, Math.round(c.savingsAED), c.smoCount, c.leakage, c.overdue, c.hours, p(c.activeWeight), p(c.total), STATUS[statusOf(c.total)].label]); });
     name = `NEXtCARE_Scorecard_${mem.name.replace(/\s+/g, '_')}_${S.ui.year}.csv`;
   }
   const csv = '\uFEFF' + rows.map(r => r.map(q).join(',')).join('\r\n');
