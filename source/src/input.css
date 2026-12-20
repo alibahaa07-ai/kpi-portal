@@ -8,3 +8,9 @@ html { font-family: 'Inter', 'IBM Plex Sans Arabic', system-ui, sans-serif; }
 @keyframes toastIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
 .toast-in { animation: toastIn .18s ease-out; }
 input[type=number]::-webkit-inner-spin-button { opacity: .5; }
+/* Country colours: fixed per country (never by rank), stepped for dark mode. */
+:root { --cty-1: #257de0; --cty-2: #f47230; --cty-3: #00b894; --cty-4: #f2a600; --cty-5: #ee7fac; --cty-6: #008a17; --cty-7: #6a4ce2; }
+.dark { --cty-1: #338ced; --cty-2: #e76624; --cty-3: #00a888; --cty-4: #d28e05; --cty-5: #e24d8b; --cty-6: #0aac23; --cty-7: #9887ef; }
+#tip { position: fixed; z-index: 80; pointer-events: none; opacity: 0; transition: opacity .08s; background: #0F172A; color: #fff; font-size: 12px; line-height: 1.35; padding: 6px 9px; border-radius: 7px; max-width: 280px; box-shadow: 0 6px 18px rgba(15,23,42,.25); }
+.dark #tip { background: #F8FAFC; color: #0F172A; }
+.drop-on { outline: 3px solid rgba(0,138,142,.45); outline-offset: 2px; }
