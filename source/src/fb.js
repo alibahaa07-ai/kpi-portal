@@ -102,6 +102,7 @@ const FB = {
   },
   removeMember(uid) { return deleteDoc(doc(db, 'users', uid)); },
   setRole(uid, role) { return updateDoc(doc(db, 'users', uid), { role }); },
+  setMarket(uid, market) { return updateDoc(doc(db, 'users', uid), { market }); },
   setDisabled(uid, disabled) { return updateDoc(doc(db, 'users', uid), { disabled }); },
   async updateMany(ids, patch) {
     for (let i = 0; i < ids.length; i += 400) {

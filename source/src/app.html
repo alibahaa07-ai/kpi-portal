@@ -50,7 +50,7 @@ const DEFAULT_SETTINGS = {
     'Other': { currency: 'USD', rate: 3.6725 },
   },
 };
-const MARKETS = ['UAE', 'Oman', 'Qatar', 'Saudi Arabia', 'Kuwait'];
+const MARKETS = ['All markets', 'UAE', 'Oman', 'Qatar', 'Saudi Arabia', 'Kuwait', 'Bahrain'];
 const KPI_DEFS = [
   { key: 'productivity', label: 'Productivity' },
   { key: 'savings', label: 'Savings' },
@@ -961,30 +961,110 @@ function statCard(icon, label, value, sub, extra = '', accent = 'text-brandteal 
    ============================================================ */
 // Claims by country (the sheet's Region column; blank = UAE). Days saved before the totals were kept
 // per country are worked out from their saved sheet.
-let MKT = { key: null, loading: false, error: '', map: new Map() };
+let MKT = { done: new Set(), busy: new Set(), error: '', map: new Map() };
 function periodBounds() {
   const ym = `${S.ui.year}-${pad(S.ui.month + 1)}`;
   if (S.ui.mode === 'day') { const d = `${ym}-${pad(S.ui.day)}`; return [d, d]; }
   return [`${ym}-01`, `${ym}-31`];
 }
-async function loadMarketSheets(key, from, to) {
-  MKT = { key, loading: true, error: '', map: MKT.map };
-  try {
-    const sheets = await FB.listSheets(from, to);
-    sheets.forEach(sh => {
-      const head = (sh.head || []).map(h => String(h ?? '').trim());
-      const col = {}; SHEET_COLS.forEach(([k, re]) => { col[k] = head.findIndex(h => re.test(h)); });
-      const get = (r, k) => col[k] >= 0 ? r[col[k]] : '';
-      MKT.map.set(sh.id, summarizeRows(sh.rows || [], get).byCountry);
+// Reads the saved sheets of a date range once, for days that have no per-country totals.
+function ensureMarketSheets(from, to) {
+  const key = `${from}|${to}`;
+  if (MKT.done.has(key) || MKT.busy.has(key)) return MKT.busy.has(key);
+  MKT.busy.add(key);
+  setTimeout(async () => {
+    try {
+      const sheets = await FB.listSheets(from, to);
+      sheets.forEach(sh => {
+        const head = (sh.head || []).map(h => String(h ?? '').trim());
+        const col = {}; SHEET_COLS.forEach(([k, re]) => { col[k] = head.findIndex(h => re.test(h)); });
+        const get = (r, k) => col[k] >= 0 ? r[col[k]] : '';
+        MKT.map.set(sh.id, summarizeRows(sh.rows || [], get).byCountry);
+      });
+      MKT.done.add(key);
+    } catch (e) { MKT.error = errText(e); }
+    MKT.busy.delete(key);
+    if (S.ui.tab === 'team') render();
+  });
+  return true;
+}
+const byCountryOf = (r) => r.fileByCountry || MKT.map.get(r.id);
+// Approved cases per country, for the whole team (removed users too) and per user.
+function countryStats(from, to) {
+  const tot = {}, per = {}; let missing = 0;
+  const blank = () => ({ total: 0, approved: 0, pended: 0, denied: 0, other: 0, smo: 0, savingsAED: 0 });
+  S.logs.productivity.filter(r => r.date >= from && r.date <= to && counts(r)).forEach(r => {
+    const bc = byCountryOf(r);
+    if (!bc) { if (r.fileName) missing++; return; }
+    Object.entries(bc).forEach(([c, b]) => {
+      const t0 = tot[c] || (tot[c] = blank()); const pu = (per[r.memberId] || (per[r.memberId] = {}));
+      const p0 = pu[c] || (pu[c] = blank());
+      Object.keys(t0).forEach(k => { t0[k] += +b[k] || 0; p0[k] += +b[k] || 0; });
     });
-    if (MKT.key === key) MKT.loading = false;
-  } catch (e) { if (MKT.key === key) { MKT.loading = false; MKT.error = errText(e); } }
-  if (S.ui.tab === 'team') render();
+  });
+  const countries = Object.keys(tot).filter(c => tot[c].total > 0).sort((a, b) => tot[b].total - tot[a].total);
+  return { tot, per, countries, missing };
+}
+function countryRange() {
+  if ((S.ui.ctyScope || 'period') === 'year') return [`${S.ui.year}-01-01`, `${S.ui.year}-12-31`, `Whole year ${S.ui.year}`];
+  const [f, t2] = periodBounds(); return [f, t2, periodLabel()];
+}
+function countryPanel() {
+  const [from, to, label] = countryRange();
+  const st = countryStats(from, to);
+  const loading = st.missing ? ensureMarketSheets(from, to) : false;
+  const all = st.countries.reduce((a, c) => a + st.tot[c].total, 0);
+  const seg = (v, l) => `<button data-action="cty-scope" data-scope="${v}" class="h-full px-3 text-xs font-semibold transition ${(S.ui.ctyScope || 'period') === v ? 'bg-navy text-white dark:bg-navy-light' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}" aria-pressed="${(S.ui.ctyScope || 'period') === v}">${l}</button>`;
+  const n = (v) => `<span class="tabnum">${nf0.format(v)}</span>`;
+  const body = st.countries.map(c => { const x = st.tot[c]; const sh = all ? x.total / all : 0; return `
+      <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+        <td class="${TD} font-semibold">${esc(c)}</td>
+        <td class="${TD} font-bold">${n(x.total)}</td>
+        <td class="${TD} min-w-[10rem]"><div class="flex items-center gap-2"><div class="flex-1 h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"><div class="h-full bg-brandteal" style="width:${sh * 100}%"></div></div><span class="text-xs tabnum text-slate-500 w-10 text-end">${fmtPct(sh)}</span></div></td>
+        <td class="${TD} text-emerald-700 dark:text-emerald-300 font-semibold">${n(x.approved)}</td>
+        <td class="${TD} text-amber-700 dark:text-amber-300 font-semibold">${n(x.pended)}</td>
+        <td class="${TD} text-rose-700 dark:text-rose-300 font-semibold">${n(x.denied)}</td>
+        <td class="${TD}">${n(x.smo)}</td>
+        <td class="${TD}">${n(x.savingsAED)}</td>
+      </tr>`; }).join('');
+  const sumK = (k) => st.countries.reduce((a, c) => a + st.tot[c][k], 0);
+  return `<div class="${CARD} mb-6 overflow-hidden">
+    <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 p-4 border-b border-slate-200 dark:border-slate-800">
+      <div><h2 class="font-semibold text-navy dark:text-white flex items-center gap-2">${ic('trend', 'w-4 h-4 text-brandteal')}Cases by Country</h2>
+        <p class="mt-0.5 text-xs text-slate-500 dark:text-slate-400">${esc(label)} · whole team · approved days · from the Region column of the daily sheets (blank = UAE)</p></div>
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="inline-flex h-9 rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden">${seg('period', 'Selected period')}${seg('year', `Whole year ${S.ui.year}`)}</div>
+        ${isLeader() ? `<button type="button" data-action="export-countries" class="${BTN_O} h-9" ${st.countries.length ? '' : 'disabled'}>${ic('download', 'w-4 h-4')}Export (Excel)</button>` : ''}
+      </div>
+    </div>
+    ${loading ? '<p class="px-4 pt-3 text-xs font-semibold text-sky-700 dark:text-sky-300">Reading older sheets…</p>' : ''}${MKT.error ? `<p class="px-4 pt-3 text-xs text-rose-600">${esc(MKT.error)}</p>` : ''}
+    <div class="overflow-x-auto thin-scroll"><table class="min-w-full text-sm">
+      <thead class="${THEAD}"><tr>${['Country', 'Cases', 'Share', 'Approved', 'Pended', 'Denied', 'SMO', 'Savings (AED)'].map(h => `<th class="${TH}">${h}</th>`).join('')}</tr></thead>
+      <tbody class="divide-y divide-slate-100 dark:divide-slate-800">${body || `<tr><td colspan="8" class="px-3 py-8 text-center text-slate-500">${loading ? 'Reading the daily sheets…' : 'No approved cases in this period.'}</td></tr>`}</tbody>
+      ${st.countries.length ? `<tfoot><tr class="bg-slate-50 dark:bg-slate-800/60 font-bold">
+        <td class="${TD}">Total</td><td class="${TD}">${n(all)}</td><td class="${TD}"></td>
+        <td class="${TD}">${n(sumK('approved'))}</td><td class="${TD}">${n(sumK('pended'))}</td><td class="${TD}">${n(sumK('denied'))}</td><td class="${TD}">${n(sumK('smo'))}</td><td class="${TD}">${n(sumK('savingsAED'))}</td></tr></tfoot>` : ''}
+    </table></div>
+  </div>`;
+}
+function exportCountries() {
+  const [from, to, label] = countryRange();
+  const st = countryStats(from, to); const C = st.countries;
+  const r2 = (v) => Math.round(v * 100) / 100;
+  const aoa = [[`Cases by Country · ${label}`], [], ['Country', 'Cases', 'Share', 'Approved', 'Pended', 'Denied', 'Other', 'SMO', 'Savings (AED)']];
+  const all = C.reduce((a, c) => a + st.tot[c].total, 0);
+  C.forEach(c => { const x = st.tot[c]; aoa.push([c, x.total, all ? r2(x.total / all * 100) + '%' : '', x.approved, x.pended, x.denied, x.other, x.smo, r2(x.savingsAED)]); });
+  aoa.push(['Total', all, '', ...['approved', 'pended', 'denied', 'other', 'smo'].map(k => C.reduce((a, c) => a + st.tot[c][k], 0)), r2(C.reduce((a, c) => a + st.tot[c].savingsAED, 0))]);
+  aoa.push([], ['Cases per user and country'], ['User', ...C, 'Total']);
+  const name = (id) => (S.users.find(u => u.id === id) || S.team.find(u => u.id === id) || {}).name || 'Removed user';
+  Object.entries(st.per).sort((a, b) => name(a[0]).localeCompare(name(b[0]))).forEach(([id, pc]) => aoa.push([name(id), ...C.map(c => pc[c]?.total || 0), C.reduce((a, c) => a + (pc[c]?.total || 0), 0)]));
+  FB.downloadSheet(aoa, `Cases by Country ${label.replace(/[^A-Za-z0-9 _-]+/g, '')}.xlsx`);
+  toast('Exported cases by country', 'success');
 }
 function marketSlice(mid, m, d, mk) {
   const o = { cases: 0, approved: 0, pended: 0, denied: 0, other: 0, smo: 0, savingsAED: 0, sheets: 0, missing: 0 };
   rowsFor('productivity', mid, m, d).forEach(r => {
-    const bc = r.fileByCountry || MKT.map.get(r.id);
+    const bc = byCountryOf(r);
     if (!bc) { if (r.fileName) o.missing++; return; }
     o.sheets++;
     const b = bc[mk]; if (!b) return;
@@ -999,9 +1079,9 @@ function viewTeam() {
   let rows = S.team.map(mem => ({ mem, c: calc(mem.id, m, curDay()), k: mk ? marketSlice(mem.id, m, curDay(), mk) : null }));
   let mkNote = '';
   if (mk) {
-    const [from, to] = periodBounds(); const key = `${from}|${to}`;
+    const [from, to] = periodBounds();
     const missing = rows.some(r => r.k.missing);
-    if (missing && MKT.key !== key && !MKT.loading) { MKT = { key, loading: true, error: '', map: MKT.map }; setTimeout(() => loadMarketSheets(key, from, to)); }
+    const mLoading = missing ? ensureMarketSheets(from, to) : false;
     const allCases = sum(rows, r => r.c.casesDone);
     rows = rows.filter(r => r.k.cases > 0);
     const mkCases = sum(rows, r => r.k.cases);
@@ -1009,7 +1089,7 @@ function viewTeam() {
       <span class="mt-0.5">${ic('info')}</span>
       <span><b>${esc(mk)} claims only</b>: ${nf0.format(mkCases)} of ${nf0.format(allCases)} team cases${allCases ? ` (${fmtPct(mkCases / allCases)})` : ''}, from the Region column of the daily sheets (a blank Region counts as UAE).
       Cases, Approved / Pended / Denied, savings and SMO count ${esc(mk)} claims only. Productivity %, quality and the total score stay each specialist's whole ${S.ui.mode === 'day' ? 'day' : 'month'}.
-      ${MKT.loading && missing ? '<br><b>Reading older sheets…</b>' : ''}${MKT.error ? `<br><span class="text-rose-600">${esc(MKT.error)}</span>` : ''}</span></div>`;
+      ${mLoading ? '<br><b>Reading older sheets…</b>' : ''}${MKT.error ? `<br><span class="text-rose-600">${esc(MKT.error)}</span>` : ''}</span></div>`;
   }
   if (S.ui.status !== 'all') rows = rows.filter(r => statusOf(r.c.total) === S.ui.status);
 
@@ -1072,7 +1152,7 @@ function viewTeam() {
           <tr class="group hover:bg-slate-50 dark:hover:bg-slate-800/50" data-name="${esc(mem.name.toLowerCase())}">
             <td class="${TD} sticky start-0 z-10 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-800">
               <div class="flex items-center gap-2.5"><span class="w-8 h-8 rounded-full bg-navy/10 text-navy dark:bg-white/10 dark:text-white text-xs font-bold flex items-center justify-center">${esc(initials(mem.name))}</span><span class="font-semibold">${esc(mem.name)}</span></div></td>
-            <td class="${TD} text-slate-500 dark:text-slate-400">${esc(mem.market)}</td>
+            <td class="${TD} text-slate-500 dark:text-slate-400">${marketCell(mem)}</td>
             <td class="${TD}">${roleCell(mem)}</td>
             <td class="${TD}">${cell(c.kpi.productivity.pct)}</td>
             ${k ? `<td class="${TD} tabnum font-semibold">${nf0.format(k.cases)}</td>` : ''}
@@ -1091,11 +1171,13 @@ function viewTeam() {
             <td class="${TD}">${statusBadge(c.total)}</td>
             <td class="${TD}"><button data-action="inspect" data-id="${mem.id}" class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-navy dark:text-slate-200 hover:bg-navy hover:text-white hover:border-navy transition">${ic('eye', 'w-3.5 h-3.5')}${t('Inspect Sheet')}</button>
               ${isOwner() ? `<button data-action="remove-member" data-id="${mem.id}" class="ms-1 inline-flex items-center justify-center h-8 w-8 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition" title="${t('Remove access')}" aria-label="${t('Remove access')}: ${esc(mem.name)}">${ic('trash', 'w-3.5 h-3.5')}</button>` : ''}</td>
-          </tr>`).join('') : `<tr><td colspan="${mk ? 19 : 18}" class="px-3 py-10 text-center text-slate-500">${mk ? (MKT.loading ? 'Reading the daily sheets…' : `No ${esc(mk)} claims in this period.`) : t('No entries for this month yet.')}</td></tr>`}
+          </tr>`).join('') : `<tr><td colspan="${mk ? 19 : 18}" class="px-3 py-10 text-center text-slate-500">${mk ? (MKT.busy.size ? 'Reading the daily sheets…' : `No ${esc(mk)} claims in this period.`) : t('No entries for this month yet.')}</td></tr>`}
         </tbody>
       </table>
     </div>
   </div>
+
+  ${countryPanel()}
 
   <div class="grid lg:grid-cols-2 gap-6">
     <div class="${CARD} p-5">
@@ -1810,6 +1892,11 @@ function approvalCell(log, r) {
   if (a === 'rejected') return `<span title="${esc(r.reason || '')}">${badge('red', 'Rejected')}</span>${r.reason ? `<span class="ms-1 text-xs text-slate-500">${esc(r.reason)}</span>` : ''}`;
   return badge('green', 'Approved');
 }
+function marketCell(mem) {
+  if (!canManage(mem)) return esc(mem.market);
+  const opts = MARKETS.includes(mem.market) ? MARKETS : [mem.market, ...MARKETS];
+  return `<select data-change="member-market" data-id="${mem.id}" aria-label="Market for ${esc(mem.name)}" class="h-8 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">${opts.map(v => `<option value="${esc(v)}" ${mem.market === v ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select>`;
+}
 function roleCell(mem) {
   if (!canManage(mem)) return `<span class="text-xs font-semibold text-slate-600 dark:text-slate-300">${mem.id === OWNER_UID ? 'Owner' : roleLabel(mem.role)}</span>`;
   return `<select data-change="role" data-id="${mem.id}" aria-label="Role for ${esc(mem.name)}" class="h-8 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">${assignableRoles().map(([v, l]) => `<option value="${v}" ${mem.role === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
@@ -2161,6 +2248,8 @@ document.addEventListener('click', (e) => {
     case 'inspect': S.ui.activeMember = el.dataset.id; S.ui.tab = el.dataset.goto || 'dashboard'; save(); render(); window.scrollTo({ top: 0 }); break;
     case 'set-month': setPeriod(S.ui.year, +el.dataset.m, S.ui.day, 'month'); break;
     case 'period-mode': setPeriod(S.ui.year, S.ui.month, S.ui.day, el.dataset.mode); break;
+    case 'cty-scope': S.ui.ctyScope = el.dataset.scope === 'year' ? 'year' : 'period'; save(); render(); break;
+    case 'export-countries': if (isLeader()) exportCountries(); break;
     case 'period-step': {
       const dir = +el.dataset.dir;
       if (S.ui.mode === 'day') { const d = new Date(S.ui.year, S.ui.month, S.ui.day + dir); setPeriod(d.getFullYear(), d.getMonth(), d.getDate()); }
@@ -2360,6 +2449,16 @@ document.addEventListener('change', (e) => {
   if (ch === 'appr-who') { S.ui.apprWho = el.value; render(); return; }
   if (ch === 'claims-file') { loadDaySheet(el.files && el.files[0]); return; }
   if (el.id === 'f-dayType' && el.closest('form[data-log="productivity"]')) { PROD_DAY_TYPE = el.value; renderKeepForm(); return; }
+  if (ch === 'member-market') {
+    const id = el.dataset.id, market = el.value;
+    const u = S.users.find(x => x.id === id); const tm = S.team.find(x => x.id === id);
+    if (!canManage(u || tm) || !MARKETS.includes(market)) { render(); return; }
+    const prev = (u || tm).market;
+    const apply = (v) => { if (u) u.market = v; if (tm) tm.market = v; };
+    apply(market); save(); render();
+    persist(FB.setMarket(id, market), () => apply(prev)).then(ok => ok && toast(`${(u || tm).name}: ${market}`, 'success'));
+    return;
+  }
   if (ch === 'role') {
     const id = el.dataset.id, role = el.value;
     const u = S.users.find(x => x.id === id); const tm = S.team.find(x => x.id === id);
