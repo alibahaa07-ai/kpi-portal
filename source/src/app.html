@@ -519,6 +519,8 @@ const ICONS = {
   monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
   sliders: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
   upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>',
+  chevron: '<path d="M6 9l6 6 6-6"/>',
+  user: '<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   trash: '<path d="M3 6h18M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
@@ -792,6 +794,83 @@ function sidebarNav() {
   </div>`;
 }
 
+/* ============================================================
+   USER MENU — profile, change password, sign out
+   ============================================================ */
+let USER_MENU = false;
+const fmtStamp = (s) => { if (!s) return '—'; const d = new Date(s); return isNaN(d) ? '—' : `${pad(d.getDate())} ${MONTHS_EN[d.getMonth()].slice(0, 3)} ${d.getFullYear()}, ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+function userMenu() {
+  const name = SESSION.name, email = CURRENT_USER?.email || SESSION.email || '';
+  const item = (action, icon, label, cls = 'text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800') =>
+    `<button type="button" role="menuitem" data-action="${action}" class="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium ${cls}">${ic(icon, 'w-4 h-4')}${label}</button>`;
+  return `<div id="user-menu-wrap" class="relative">
+    <button type="button" data-action="user-menu" aria-haspopup="menu" aria-expanded="${USER_MENU}" title="${esc(name)}"
+      class="flex items-center gap-2 h-10 ps-1 pe-1 md:pe-3 rounded-full border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition ${USER_MENU ? 'bg-slate-50 dark:bg-slate-800' : ''}">
+      <span class="w-8 h-8 rounded-full bg-navy text-white text-xs font-bold flex items-center justify-center dark:bg-navy-light">${esc(initials(name))}</span>
+      <span class="hidden md:block text-start leading-tight"><span class="block text-xs font-semibold text-slate-800 dark:text-slate-100 max-w-[9rem] truncate">${esc(name)}</span><span class="block text-[11px] font-medium text-brandteal dark:text-teal-300">${myRoleLabel()}</span></span>
+      <span class="hidden md:block text-slate-400">${ic('chevron', 'w-4 h-4')}</span>
+    </button>
+    ${USER_MENU ? `<div role="menu" class="absolute end-0 top-12 w-64 ${CARD} p-2 shadow-xl z-50">
+      <div class="px-3 py-2.5 mb-1 border-b border-slate-100 dark:border-slate-800">
+        <p class="text-sm font-semibold truncate">${esc(name)}</p><p class="text-xs text-slate-500 dark:text-slate-400 truncate">${esc(email)}</p></div>
+      ${item('open-profile', 'user', 'My profile')}
+      ${item('open-chpw', 'key', 'Change password')}
+      <div class="my-1 border-t border-slate-100 dark:border-slate-800"></div>
+      ${item('sign-out', 'logout', 'Sign out', 'text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40')}
+    </div>` : ''}
+  </div>`;
+}
+const modalShell = (title, body, width = 'max-w-lg') => `
+  <div class="fixed inset-0 z-[60] flex items-center justify-center p-4">
+    <div class="absolute inset-0 bg-slate-950/50 backdrop-blur-sm" data-action="modal-close"></div>
+    <div class="relative w-full ${width} max-h-[90vh] overflow-y-auto thin-scroll ${CARD} p-6 shadow-xl" role="dialog" aria-modal="true" aria-labelledby="mtitle">
+      <div class="flex items-center justify-between mb-4 gap-3"><h2 id="mtitle" class="text-lg font-semibold">${title}</h2>
+        <button type="button" class="${ICON_BTN}" data-action="modal-close" aria-label="Close">${ic('x')}</button></div>${body}</div></div>`;
+function openProfile() {
+  const id = SESSION.uid, me = S.users.find(u => u.id === id) || S.team.find(u => u.id === id) || {};
+  const meta = CURRENT_USER?.metadata || {};
+  const row = (k, v) => `<div class="flex items-center justify-between gap-4 py-2.5"><dt class="text-sm text-slate-500 dark:text-slate-400">${k}</dt><dd class="text-sm font-medium text-end">${v}</dd></div>`;
+  const hasWork = S.logs.productivity.some(r => r.memberId === id);
+  let month = '';
+  if (!isReviewer() || hasWork) {
+    const c = calc(id, S.ui.month); const pend = pendingAll().filter(({ r }) => r.memberId === id).length;
+    const tile = (label, value, cls = '') => `<div class="rounded-xl bg-slate-50 dark:bg-slate-800/60 p-3"><p class="text-[11px] font-medium text-slate-500 dark:text-slate-400">${label}</p><p class="mt-1 text-lg font-bold tabnum ${cls}">${value}</p></div>`;
+    month = `<h3 class="mt-6 mb-2 text-xs font-semibold uppercase tracking-wider text-slate-400">${MONTHS_EN[S.ui.month]} ${S.ui.year}</h3>
+      <div class="grid grid-cols-2 gap-2">
+        ${tile('Monthly score', c.total == null ? '—' : fmtPct(c.total), c.total == null ? '' : { green: 'text-emerald-600 dark:text-emerald-400', amber: 'text-amber-600 dark:text-amber-400', red: 'text-rose-600 dark:text-rose-400' }[statusOf(c.total)] || '')}
+        ${tile('Cases done', nf0.format(c.casesDone))}
+        ${tile('Savings', fmtAED(c.savingsAED))}
+        ${tile('Waiting approval', pend, pend ? 'text-amber-600 dark:text-amber-400' : '')}
+      </div><p class="mt-2 text-xs text-slate-500 dark:text-slate-400">Approved work only, except "Waiting approval".</p>`;
+  }
+  $('#modal').innerHTML = modalShell('My profile', `
+    <div class="flex items-center gap-4">
+      <span class="w-14 h-14 rounded-full bg-navy text-white text-lg font-bold flex items-center justify-center dark:bg-navy-light">${esc(initials(SESSION.name))}</span>
+      <div class="min-w-0"><p class="text-lg font-semibold truncate">${esc(SESSION.name)}</p><p class="text-sm text-slate-500 dark:text-slate-400 truncate">${esc(CURRENT_USER?.email || '')}</p>
+        <span class="mt-1 inline-flex px-2 py-0.5 rounded-full text-xs font-semibold bg-brandteal/10 text-brandteal dark:text-teal-300">${myRoleLabel()}</span></div>
+    </div>
+    <dl class="mt-5 divide-y divide-slate-100 dark:divide-slate-800">
+      ${row('Market', esc(me.market || '—'))}
+      ${isReviewer() ? row('Team', `${S.team.length} member${S.team.length === 1 ? '' : 's'}`) : ''}
+      ${row('Account created', fmtStamp(meta.creationTime))}
+      ${row('Last sign-in', fmtStamp(meta.lastSignInTime))}
+    </dl>
+    ${month}
+    <div class="mt-6 flex flex-wrap justify-end gap-2"><button type="button" data-action="open-chpw" class="${BTN_O}">${ic('key', 'w-4 h-4')}Change password</button><button type="button" data-action="modal-close" class="${BTN_P}">Close</button></div>`);
+}
+function openChangePassword() {
+  const f = (id, label, ac, hint = '') => `<div><label class="${LABEL}" for="${id}">${label}</label><input id="${id}" name="${id.slice(3)}" type="password" autocomplete="${ac}" class="${INPUT}">${hint}</div>`;
+  $('#modal').innerHTML = modalShell('Change password', `
+    <form data-form="chpw" class="space-y-4" novalidate>
+      ${f('cp-current', 'Current password', 'current-password')}
+      ${f('cp-next', 'New password', 'new-password', '<p class="mt-1 text-xs text-slate-500">At least 8 characters.</p>')}
+      ${f('cp-confirm', 'Confirm new password', 'new-password')}
+      <p id="cp-err" role="alert" class="hidden p-3 rounded-lg bg-rose-50 border border-rose-200 text-sm text-rose-700 dark:bg-rose-950/40 dark:border-rose-900 dark:text-rose-300"></p>
+      <div class="flex justify-end gap-2 pt-1"><button type="button" data-action="modal-close" class="${BTN_O}">Cancel</button><button id="cp-btn" class="${BTN_P} disabled:opacity-60">Save new password</button></div>
+    </form>`, 'max-w-md');
+  setTimeout(() => $('#cp-current')?.focus());
+}
+
 function periodPicker() {
   const seg = (mode, label) => `<button data-action="period-mode" data-mode="${mode}" class="h-full px-2.5 text-xs font-semibold transition ${S.ui.mode === mode ? 'bg-navy text-white dark:bg-navy-light' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}" aria-pressed="${S.ui.mode === mode}">${label}</button>`;
   const arrow = (dir, icon) => `<button data-action="period-step" data-dir="${dir}" class="${ICON_BTN} hidden sm:inline-flex" aria-label="${dir < 0 ? 'Previous' : 'Next'}">${icon}</button>`;
@@ -822,9 +901,7 @@ function viewShell() {
       <div class="ms-auto flex items-center gap-1.5 sm:gap-2">
         ${periodPicker()}
         <button data-action="toggle-theme" class="${ICON_BTN}" aria-label="${t(dark ? 'Light mode' : 'Dark mode')}">${ic(dark ? 'sun' : 'moon')}</button>
-        <span class="hidden md:inline-flex items-center gap-2 h-9 px-3 rounded-full border border-brandteal/30 bg-brandteal/10 text-brandteal dark:text-teal-300 text-xs font-semibold">${ic(isReviewer() ? 'users' : 'shield', 'w-3.5 h-3.5')}${myRoleLabel()}</span>
-        <span class="hidden sm:inline-flex items-center justify-center w-9 h-9 rounded-full bg-navy text-white text-xs font-bold dark:bg-navy-light" title="${esc(userName)}">${esc(initials(userName))}</span>
-        <button data-action="sign-out" class="${ICON_BTN}" aria-label="${t('Sign out')}" title="${t('Sign out')}">${ic('logout', 'w-4 h-4 rtl:-scale-x-100')}</button>
+        ${userMenu()}
       </div>
     </div>
   </header>
@@ -1940,9 +2017,13 @@ function armed(el) {
 
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-action]');
+  if (USER_MENU && !e.target.closest('#user-menu-wrap [role="menu"]') && el?.dataset.action !== 'user-menu') { USER_MENU = false; if (!el || !['open-profile', 'open-chpw', 'sign-out'].includes(el.dataset.action)) render(); }
   if (!el) return;
   const a = el.dataset.action;
   switch (a) {
+    case 'user-menu': USER_MENU = !USER_MENU; render(); break;
+    case 'open-profile': USER_MENU = false; render(); openProfile(); break;
+    case 'open-chpw': USER_MENU = false; render(); openChangePassword(); break;
     case 'toggle-lang': S.ui.lang = S.ui.lang === 'ar' ? 'en' : 'ar'; save(); render(); break;
     case 'toggle-theme': S.ui.theme = S.ui.theme === 'dark' ? 'light' : 'dark'; save(); render(); break;
     case 'toggle-pw': {
@@ -2113,6 +2194,16 @@ document.addEventListener('submit', (e) => {
     btn.disabled = true; btn.textContent = 'Saving…';
     FB.changePassword(fd.current, fd.next).then(() => { toast('Password saved', 'success'); startSession(CURRENT_USER, true); })
       .catch(e => { btn.disabled = false; btn.textContent = 'Save password and continue'; showErr(/invalid-credential|wrong-password/.test(e.code || '') ? 'The temporary password is not correct.' : errText(e)); });
+  } else if (kind === 'chpw') {
+    const err = $('#cp-err'); const btn = $('#cp-btn');
+    const showErr = (m) => { err.textContent = m; err.classList.remove('hidden'); };
+    if (!fd.current) { showErr('Enter your current password.'); return; }
+    if ((fd.next || '').length < 8) { showErr('The new password must be at least 8 characters.'); return; }
+    if (fd.next !== fd.confirm) { showErr('The two new passwords do not match.'); return; }
+    if (fd.next === fd.current) { showErr('The new password is the same as the current one.'); return; }
+    err.classList.add('hidden'); btn.disabled = true; btn.textContent = 'Saving…';
+    FB.changePassword(fd.current, fd.next).then(() => { closeModal(); toast('Password changed. Use the new one next time you sign in.', 'success'); })
+      .catch(e => { btn.disabled = false; btn.textContent = 'Save new password'; showErr(/invalid-credential|wrong-password/.test(e.code || '') ? 'The current password is not correct.' : /too-many-requests/.test(e.code || '') ? 'Too many tries. Wait a few minutes and try again.' : errText(e)); });
   } else if (kind === 'member') {
     const err = $('#member-err'); const btn = $('#member-btn');
     const name = (fd.name || '').trim(), email = (fd.email || '').trim(), password = fd.password || '';
@@ -2275,7 +2366,7 @@ document.addEventListener('input', (e) => {
 });
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') { if ($('#modal').innerHTML) closeModal(); else if (S.ui.drawer) { S.ui.drawer = false; render(); } }
+  if (e.key === 'Escape') { if (USER_MENU) { USER_MENU = false; render(); } else if ($('#modal').innerHTML) closeModal(); else if (S.ui.drawer) { S.ui.drawer = false; render(); } }
 });
 
 /* ============================================================
@@ -2304,7 +2395,7 @@ function boot() {
   let firstAuth = true;
   FB.onAuth(user => {
     const fresh = !firstAuth; firstAuth = false;
-    if (!user) { $('#toasts').innerHTML = ''; DAY_SHEET = null; PROD_DAY_TYPE = 'Work'; DUP = { key: null, loading: false, error: '', groups: [], sheets: 0 }; SESSION = null; CURRENT_USER = null; S.team = []; S.logs = emptyLogs(); PHASE = 'signin'; render(); return; }
+    if (!user) { $('#toasts').innerHTML = ''; DAY_SHEET = null; PROD_DAY_TYPE = 'Work'; USER_MENU = false; DUP = { key: null, loading: false, error: '', groups: [], sheets: 0 }; SESSION = null; CURRENT_USER = null; S.team = []; S.logs = emptyLogs(); PHASE = 'signin'; render(); return; }
     startSession(user, fresh);
   });
 }
