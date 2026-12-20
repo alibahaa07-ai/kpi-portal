@@ -429,6 +429,7 @@ const STATUS = {
   none: { label: 'No data', badge: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400', bar: 'bg-slate-300 dark:bg-slate-700', text: 'text-slate-500 dark:text-slate-400' },
 };
 
+const decKey = (k) => /^approv/i.test(k) ? 'approved' : /^pend/i.test(k) ? 'pended' : /^den/i.test(k) ? 'denied' : 'other';
 // Approved / Pended / Denied totals from the daily sheets of the given Productivity rows.
 function decisionTotals(prod) {
   const t0 = { approved: 0, pended: 0, denied: 0, other: 0, sheets: 0 };
@@ -436,8 +437,7 @@ function decisionTotals(prod) {
     if (!r.fileDecisions) return;
     t0.sheets++;
     Object.entries(r.fileDecisions).forEach(([k, n]) => {
-      const key = /^approv/i.test(k) ? 'approved' : /^pend/i.test(k) ? 'pended' : /^den/i.test(k) ? 'denied' : 'other';
-      t0[key] += +n || 0;
+      t0[decKey(k)] += +n || 0;
     });
   });
   return t0;
@@ -959,21 +959,69 @@ function statCard(icon, label, value, sub, extra = '', accent = 'text-brandteal 
 /* ============================================================
    TAB 0 — TEAM LEADER SHEET
    ============================================================ */
+// Claims by country (the sheet's Region column; blank = UAE). Days saved before the totals were kept
+// per country are worked out from their saved sheet.
+let MKT = { key: null, loading: false, error: '', map: new Map() };
+function periodBounds() {
+  const ym = `${S.ui.year}-${pad(S.ui.month + 1)}`;
+  if (S.ui.mode === 'day') { const d = `${ym}-${pad(S.ui.day)}`; return [d, d]; }
+  return [`${ym}-01`, `${ym}-31`];
+}
+async function loadMarketSheets(key, from, to) {
+  MKT = { key, loading: true, error: '', map: MKT.map };
+  try {
+    const sheets = await FB.listSheets(from, to);
+    sheets.forEach(sh => {
+      const head = (sh.head || []).map(h => String(h ?? '').trim());
+      const col = {}; SHEET_COLS.forEach(([k, re]) => { col[k] = head.findIndex(h => re.test(h)); });
+      const get = (r, k) => col[k] >= 0 ? r[col[k]] : '';
+      MKT.map.set(sh.id, summarizeRows(sh.rows || [], get).byCountry);
+    });
+    if (MKT.key === key) MKT.loading = false;
+  } catch (e) { if (MKT.key === key) { MKT.loading = false; MKT.error = errText(e); } }
+  if (S.ui.tab === 'team') render();
+}
+function marketSlice(mid, m, d, mk) {
+  const o = { cases: 0, approved: 0, pended: 0, denied: 0, other: 0, smo: 0, savingsAED: 0, sheets: 0, missing: 0 };
+  rowsFor('productivity', mid, m, d).forEach(r => {
+    const bc = r.fileByCountry || MKT.map.get(r.id);
+    if (!bc) { if (r.fileName) o.missing++; return; }
+    o.sheets++;
+    const b = bc[mk]; if (!b) return;
+    o.cases += b.total; ['approved', 'pended', 'denied', 'other', 'smo', 'savingsAED'].forEach(k => { o[k] += b[k] || 0; });
+  });
+  return o;
+}
+
 function viewTeam() {
   const m = S.ui.month;
-  let rows = S.team.map(mem => ({ mem, c: calc(mem.id, m, curDay()) }));
-  if (S.ui.market !== 'all') rows = rows.filter(r => r.mem.market === S.ui.market);
+  const mk = S.ui.market !== 'all' ? S.ui.market : null;
+  let rows = S.team.map(mem => ({ mem, c: calc(mem.id, m, curDay()), k: mk ? marketSlice(mem.id, m, curDay(), mk) : null }));
+  let mkNote = '';
+  if (mk) {
+    const [from, to] = periodBounds(); const key = `${from}|${to}`;
+    const missing = rows.some(r => r.k.missing);
+    if (missing && MKT.key !== key && !MKT.loading) { MKT = { key, loading: true, error: '', map: MKT.map }; setTimeout(() => loadMarketSheets(key, from, to)); }
+    const allCases = sum(rows, r => r.c.casesDone);
+    rows = rows.filter(r => r.k.cases > 0);
+    const mkCases = sum(rows, r => r.k.cases);
+    mkNote = `<div class="mb-4 flex items-start gap-2.5 rounded-xl border border-sky-200 bg-sky-50 dark:border-sky-900 dark:bg-sky-950/40 px-4 py-3 text-sm text-sky-900 dark:text-sky-200">
+      <span class="mt-0.5">${ic('info')}</span>
+      <span><b>${esc(mk)} claims only</b>: ${nf0.format(mkCases)} of ${nf0.format(allCases)} team cases${allCases ? ` (${fmtPct(mkCases / allCases)})` : ''}, from the Region column of the daily sheets (a blank Region counts as UAE).
+      Cases, Approved / Pended / Denied, savings and SMO count ${esc(mk)} claims only. Productivity %, quality and the total score stay each specialist's whole ${S.ui.mode === 'day' ? 'day' : 'month'}.
+      ${MKT.loading && missing ? '<br><b>Reading older sheets…</b>' : ''}${MKT.error ? `<br><span class="text-rose-600">${esc(MKT.error)}</span>` : ''}</span></div>`;
+  }
   if (S.ui.status !== 'all') rows = rows.filter(r => statusOf(r.c.total) === S.ui.status);
 
   const scores = rows.map(r => r.c.total).filter(v => v != null);
   const teamAvg = avg(scores);
   const dist = { green: 0, amber: 0, red: 0 };
   rows.forEach(r => { const s = statusOf(r.c.total); if (dist[s] != null) dist[s]++; });
-  const totalSav = sum(rows, r => r.c.savingsAED);
+  const totalSav = mk ? sum(rows, r => r.k.savingsAED) : sum(rows, r => r.c.savingsAED);
   const savTarget = sum(rows, r => r.c.kpi.savings.target);
   const tCases = sum(rows, r => r.c.casesDone), tTarget = sum(rows, r => r.c.targetCases);
   const tProd = tTarget ? tCases / tTarget : null;
-  const tSmo = sum(rows, r => r.c.smoCount);
+  const tSmo = mk ? sum(rows, r => r.k.smo) : sum(rows, r => r.c.smoCount);
   const qaAvg = avg(rows.map(r => r.c.qa).filter(v => v != null));
   const tLeak = sum(rows, r => r.c.leakage), tOverdue = sum(rows, r => r.c.overdue);
   const nDist = dist.green + dist.amber + dist.red || 1;
@@ -982,7 +1030,7 @@ function viewTeam() {
     <div class="mt-2 flex gap-3 text-xs text-slate-500 dark:text-slate-400">${['green', 'amber', 'red'].map(k => `<span class="inline-flex items-center gap-1"><span class="w-2 h-2 rounded-full ${STATUS[k].bar}"></span>${dist[k]} ${t(STATUS[k].label)}</span>`).join('')}</div>`;
 
   const filters = `${monthPill()}
-    <select data-change="market" class="${SELECT_SM}" aria-label="${t('Market')}"><option value="all">${t('All Markets')}</option>${MARKETS.map(x => `<option value="${x}" ${S.ui.market === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
+    <select data-change="market" class="${SELECT_SM}" aria-label="${t('Market')}"><option value="all">${t('All Markets')}</option>${Object.keys(S.settings.fxRates).map(x => `<option value="${x}" ${S.ui.market === x ? 'selected' : ''}>${x}</option>`).join('')}</select>
     <select data-change="status" class="${SELECT_SM}" aria-label="${t('Status')}">${[['all', 'All'], ['green', 'On track'], ['amber', 'Watch'], ['red', 'Behind']].map(([v, l]) => `<option value="${v}" ${S.ui.status === v ? 'selected' : ''}>${t('Status')}: ${t(l)}</option>`).join('')}</select>
     ${isLeader() ? `<button data-action="add-member" class="${BTN_T}">${t('+ Add Team Member')}</button>` : ''}`;
 
@@ -1000,10 +1048,11 @@ function viewTeam() {
 
   return `
   ${pageHeader(t('Team Overview'), `${t('Team Leader Sheet')} · ${rows.length} / ${S.team.length}`, filters)}
+  ${mkNote}
   <div class="grid sm:grid-cols-2 xl:grid-cols-4 gap-4 mb-6">
     ${statCard('trend', t('Team Average Score'), fmtPct(teamAvg, 1), badge(statusOf(teamAvg)), distBar)}
-    ${statCard('coins', t('Total Team Savings'), `<span class="text-2xl">AED</span> ${nf0.format(totalSav)}`, `${t('Target')}: ${fmtAED(savTarget)} · ${fmtPct(savTarget ? totalSav / savTarget : null)}`, progress(savTarget ? totalSav / savTarget : null))}
-    ${statCard('activity', t('Team Productivity & SMO'), fmtPct(tProd, 1), `${nf0.format(tCases)} / ${nf0.format(tTarget)} ${t('cases')} · ${tSmo} ${t('SMO cases')}`, progress(tProd))}
+    ${mk ? statCard('coins', `Savings · ${esc(mk)} claims`, `<span class="text-2xl">AED</span> ${nf0.format(totalSav)}`, `Converted to AED · whole team ${fmtAED(sum(S.team, mem => calc(mem.id, m, curDay()).savingsAED))}`) : statCard('coins', t('Total Team Savings'), `<span class="text-2xl">AED</span> ${nf0.format(totalSav)}`, `${t('Target')}: ${fmtAED(savTarget)} · ${fmtPct(savTarget ? totalSav / savTarget : null)}`, progress(savTarget ? totalSav / savTarget : null))}
+    ${mk ? statCard('activity', `Cases · ${esc(mk)} claims`, nf0.format(sum(rows, r => r.k.cases)), `${nf0.format(sum(rows, r => r.k.approved))} approved · ${nf0.format(sum(rows, r => r.k.pended))} pended · ${nf0.format(sum(rows, r => r.k.denied))} denied · ${tSmo} ${t('SMO cases')}`) : statCard('activity', t('Team Productivity & SMO'), fmtPct(tProd, 1), `${nf0.format(tCases)} / ${nf0.format(tTarget)} ${t('cases')} · ${tSmo} ${t('SMO cases')}`, progress(tProd))}
     ${statCard('shield', t('Quality & Disputes'), fmtPct(qaAvg, 1), `${t('Quality (Avg QA %)')}`, `<div class="flex flex-wrap gap-2">${badge(tLeak ? 'amber' : 'green', `${tLeak} ${t('Leakage')}`)}${badge(tOverdue ? 'red' : 'green', `${tOverdue} ${t('Disputes (>5d)')}`)}</div>`)}
   </div>
 
@@ -1016,21 +1065,22 @@ function viewTeam() {
       <table class="min-w-full text-sm">
         <thead class="${THEAD}"><tr>
           <th class="${TH} sticky start-0 z-10 bg-navy dark:bg-slate-800">${t('Specialist')}</th>
-          ${['Market', 'Role', 'Productivity %', 'Approved', 'Pended', 'Denied', 'Savings (AED)', 'SMO', 'Quality %', 'Leakage', 'Disputes (>5d)', 'Follow-up %', 'Unplanned Days', 'Learning', 'Total Score', 'Status', ''].map(h => `<th class="${TH}">${t(h)}</th>`).join('')}
+          ${['Market', 'Role', 'Productivity %', ...(mk ? [`${mk} cases`] : []), 'Approved', 'Pended', 'Denied', 'Savings (AED)', 'SMO', 'Quality %', 'Leakage', 'Disputes (>5d)', 'Follow-up %', 'Unplanned Days', 'Learning', 'Total Score', 'Status', ''].map(h => `<th class="${TH}">${t(h)}</th>`).join('')}
         </tr></thead>
         <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
-          ${rows.length ? rows.map(({ mem, c }) => `
+          ${rows.length ? rows.map(({ mem, c, k }) => `
           <tr class="group hover:bg-slate-50 dark:hover:bg-slate-800/50" data-name="${esc(mem.name.toLowerCase())}">
             <td class="${TD} sticky start-0 z-10 bg-white dark:bg-slate-900 group-hover:bg-slate-50 dark:group-hover:bg-slate-800">
               <div class="flex items-center gap-2.5"><span class="w-8 h-8 rounded-full bg-navy/10 text-navy dark:bg-white/10 dark:text-white text-xs font-bold flex items-center justify-center">${esc(initials(mem.name))}</span><span class="font-semibold">${esc(mem.name)}</span></div></td>
             <td class="${TD} text-slate-500 dark:text-slate-400">${esc(mem.market)}</td>
             <td class="${TD}">${roleCell(mem)}</td>
             <td class="${TD}">${cell(c.kpi.productivity.pct)}</td>
-            <td class="${TD}">${decNum(c.dec, 'approved', 'text-emerald-700 dark:text-emerald-300 font-semibold')}</td>
-            <td class="${TD}">${decNum(c.dec, 'pended', 'text-amber-700 dark:text-amber-300 font-semibold')}</td>
-            <td class="${TD}">${decNum(c.dec, 'denied', 'text-rose-700 dark:text-rose-300 font-semibold')}</td>
-            <td class="${TD} tabnum">${nf0.format(c.savingsAED)}</td>
-            <td class="${TD} tabnum">${c.smoCount}</td>
+            ${k ? `<td class="${TD} tabnum font-semibold">${nf0.format(k.cases)}</td>` : ''}
+            <td class="${TD}">${decNum(k || c.dec, 'approved', 'text-emerald-700 dark:text-emerald-300 font-semibold')}</td>
+            <td class="${TD}">${decNum(k || c.dec, 'pended', 'text-amber-700 dark:text-amber-300 font-semibold')}</td>
+            <td class="${TD}">${decNum(k || c.dec, 'denied', 'text-rose-700 dark:text-rose-300 font-semibold')}</td>
+            <td class="${TD} tabnum">${nf0.format(k ? k.savingsAED : c.savingsAED)}</td>
+            <td class="${TD} tabnum">${k ? k.smo : c.smoCount}</td>
             <td class="${TD}">${cell(c.qa)}</td>
             <td class="${TD} tabnum ${c.leakage ? 'text-rose-600 dark:text-rose-400 font-semibold' : ''}">${c.leakage}</td>
             <td class="${TD}">${c.overdue ? badge('red', c.overdue) : '<span class="text-slate-400">0</span>'}</td>
@@ -1041,7 +1091,7 @@ function viewTeam() {
             <td class="${TD}">${statusBadge(c.total)}</td>
             <td class="${TD}"><button data-action="inspect" data-id="${mem.id}" class="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-slate-200 dark:border-slate-700 text-xs font-semibold text-navy dark:text-slate-200 hover:bg-navy hover:text-white hover:border-navy transition">${ic('eye', 'w-3.5 h-3.5')}${t('Inspect Sheet')}</button>
               ${isOwner() ? `<button data-action="remove-member" data-id="${mem.id}" class="ms-1 inline-flex items-center justify-center h-8 w-8 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 transition" title="${t('Remove access')}" aria-label="${t('Remove access')}: ${esc(mem.name)}">${ic('trash', 'w-3.5 h-3.5')}</button>` : ''}</td>
-          </tr>`).join('') : `<tr><td colspan="18" class="px-3 py-10 text-center text-slate-500">${t('No entries for this month yet.')}</td></tr>`}
+          </tr>`).join('') : `<tr><td colspan="${mk ? 19 : 18}" class="px-3 py-10 text-center text-slate-500">${mk ? (MKT.loading ? 'Reading the daily sheets…' : `No ${esc(mk)} claims in this period.`) : t('No entries for this month yet.')}</td></tr>`}
         </tbody>
       </table>
     </div>
@@ -1273,23 +1323,29 @@ const cellText = (v) => typeof v === 'number' ? String(+v.toFixed(4)) : String(v
 // Totals for a group of sheet rows (one day).
 function summarizeRows(rows, get) {
   const decisions = {}; const savings = []; const smo = []; const smoSeen = new Set(); const unknownRegions = new Set();
+  const byCountry = {};
   rows.forEach(r => {
     const dec = cellText(get(r, 'decision')) || '(blank)'; decisions[dec] = (decisions[dec] || 0) + 1;
+    const reg = cellText(get(r, 'region')); const ck = regionKey(reg) || 'UAE';
+    const b = byCountry[ck] || (byCountry[ck] = { total: 0, approved: 0, pended: 0, denied: 0, other: 0, smo: 0, savingsAED: 0 });
+    b.total++; b[decKey(dec)]++;
     const note = cellText(get(r, 'comments'));
     if (/\bSMO\b/i.test(note)) {
       const claim = cellText(get(r, 'claim'));
-      if (!smoSeen.has(claim)) { smoSeen.add(claim); smo.push({ claimId: claim, outcome: cellText(get(r, 'decision')), notes: note.slice(0, 300) }); }
+      if (!smoSeen.has(claim)) { smoSeen.add(claim); b.smo++; smo.push({ claimId: claim, outcome: cellText(get(r, 'decision')), notes: note.slice(0, 300) }); }
     }
     const amt = toNum(get(r, 'savings'));
     if (amt > 0) {
-      const reg = cellText(get(r, 'region')); const key = regionKey(reg);
+      const key = regionKey(reg);
       if (!key) unknownRegions.add(reg);
       savings.push({ claimId: cellText(get(r, 'claim')), country: key || 'UAE', region: reg, decision: cellText(get(r, 'decision')), amount: amt, notes: note.slice(0, 300) });
+      b.savingsAED += amt * fxOf(key || 'UAE').rate;
     }
   });
+  Object.values(byCountry).forEach(b => { b.savingsAED = Math.round(b.savingsAED * 100) / 100; });
   const approved = Object.entries(decisions).filter(([k]) => /^approv/i.test(k)).reduce((a, [, n]) => a + n, 0);
   const savingsAED = savings.reduce((a, x) => a + x.amount * fxOf(x.country).rate, 0);
-  return { total: rows.length, approved, decisions, savings, savingsAED, smo, unknownRegions };
+  return { total: rows.length, approved, decisions, savings, savingsAED, smo, unknownRegions, byCountry };
 }
 // Reads the productivity sheet. It may hold one day or many: rows are grouped by their Date,
 // and each date becomes its own Productivity day.
@@ -2264,7 +2320,7 @@ async function saveSheetDays(sheet, form, btn) {
       memberId: form.memberId, approval: form.approval, dayType: form.dayType, planned: form.planned || 'Yes', notes: '',
       date: d.date, cases: single ? form.cases : d.total,
       fileName: sheet.name.slice(0, 200), fileClaims: d.total, fileApproved: d.approved, fileTotal: d.total, fileDecisions: d.decisions,
-      fileSavingsAED: Math.round(d.savingsAED * 100) / 100, fileSmo: d.smo.length,
+      fileSavingsAED: Math.round(d.savingsAED * 100) / 100, fileSmo: d.smo.length, fileByCountry: d.byCountry,
     };
     const base = { memberId: row.memberId, approval: row.approval, date: row.date };
     const extra = [
