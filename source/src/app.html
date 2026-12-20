@@ -1177,19 +1177,10 @@ function sheetDate(v) {
 }
 const toNum = (v) => { const n = typeof v === 'number' ? v : parseFloat(String(v || '').replace(/[^0-9.\-]/g, '')); return isFinite(n) ? n : 0; };
 const cellText = (v) => typeof v === 'number' ? String(+v.toFixed(4)) : String(v ?? '').trim();
-function parseDaySheet(name, rows) {
-  const hi = rows.slice(0, 10).findIndex(r => r.some(v => /decision/i.test(String(v))) && r.some(v => /asop|claim/i.test(String(v))));
-  if (hi < 0) return { error: 'This does not look like the daily productivity sheet: no "ASOP #" and "Decision" columns were found.' };
-  const head = rows[hi].map(v => String(v ?? '').trim());
-  const col = {}; SHEET_COLS.forEach(([k, re]) => { col[k] = head.findIndex(h => re.test(h)); });
-  const data = rows.slice(hi + 1).filter(r => r.some(v => String(v ?? '').trim() !== ''));
-  if (!data.length) return { error: 'The sheet has headers but no cases.' };
-  const get = (r, k) => col[k] >= 0 ? r[col[k]] : '';
-  const dates = new Set(), users = new Set(), unknownRegions = new Set();
-  const decisions = {}; const savings = []; const smo = []; const smoSeen = new Set();
-  data.forEach(r => {
-    const d = sheetDate(get(r, 'date')); if (d) dates.add(d);
-    const u = cellText(get(r, 'user')); if (u) users.add(u);
+// Totals for a group of sheet rows (one day).
+function summarizeRows(rows, get) {
+  const decisions = {}; const savings = []; const smo = []; const smoSeen = new Set(); const unknownRegions = new Set();
+  rows.forEach(r => {
     const dec = cellText(get(r, 'decision')) || '(blank)'; decisions[dec] = (decisions[dec] || 0) + 1;
     const note = cellText(get(r, 'comments'));
     if (/\bSMO\b/i.test(note)) {
@@ -1200,15 +1191,43 @@ function parseDaySheet(name, rows) {
     if (amt > 0) {
       const reg = cellText(get(r, 'region')); const key = regionKey(reg);
       if (!key) unknownRegions.add(reg);
-      savings.push({ claimId: cellText(get(r, 'claim')), country: key || 'UAE', region: reg, decision: cellText(get(r, 'decision')), amount: amt, notes: cellText(get(r, 'comments')).slice(0, 300) });
+      savings.push({ claimId: cellText(get(r, 'claim')), country: key || 'UAE', region: reg, decision: cellText(get(r, 'decision')), amount: amt, notes: note.slice(0, 300) });
     }
   });
   const approved = Object.entries(decisions).filter(([k]) => /^approv/i.test(k)).reduce((a, [, n]) => a + n, 0);
   const savingsAED = savings.reduce((a, x) => a + x.amount * fxOf(x.country).rate, 0);
-  return {
-    name, head, rows: data.slice(0, MAX_SHEET_ROWS).map(r => head.map((_, i) => cellText(col.date === i ? (sheetDate(r[i]) || r[i]) : r[i]).slice(0, 300))),
-    total: data.length, approved, decisions, savings, savingsAED, smo, dates: [...dates].sort(), users: [...users], unknownRegions: [...unknownRegions],
-  };
+  return { total: rows.length, approved, decisions, savings, savingsAED, smo, unknownRegions };
+}
+// Reads the productivity sheet. It may hold one day or many: rows are grouped by their Date,
+// and each date becomes its own Productivity day.
+function parseDaySheet(name, rows) {
+  const hi = rows.slice(0, 10).findIndex(r => r.some(v => /decision/i.test(String(v))) && r.some(v => /asop|claim/i.test(String(v))));
+  if (hi < 0) return { error: 'This does not look like the daily productivity sheet: no "ASOP #" and "Decision" columns were found.' };
+  const head = rows[hi].map(v => String(v ?? '').trim());
+  const col = {}; SHEET_COLS.forEach(([k, re]) => { col[k] = head.findIndex(h => re.test(h)); });
+  const data = rows.slice(hi + 1).filter(r => r.some(v => String(v ?? '').trim() !== ''));
+  if (!data.length) return { error: 'The sheet has headers but no cases.' };
+  const get = (r, k) => col[k] >= 0 ? r[col[k]] : '';
+  const fmtRow = (r) => head.map((_, i) => cellText(col.date === i ? (sheetDate(r[i]) || r[i]) : r[i]).slice(0, 300));
+  const users = new Set(); const byDate = new Map(); const undated = [];
+  data.forEach(r => {
+    const u = cellText(get(r, 'user')); if (u) users.add(u);
+    const d = sheetDate(get(r, 'date'));
+    if (!d) { undated.push(r); return; }
+    if (!byDate.has(d)) byDate.set(d, []);
+    byDate.get(d).push(r);
+  });
+  // Rows without a date belong to the only date there is; with several dates they are left out.
+  let skippedUndated = 0;
+  if (undated.length) { if (byDate.size === 1) byDate.values().next().value.push(...undated); else skippedUndated = undated.length; }
+  const unknownRegions = new Set();
+  const days = [...byDate.keys()].sort().map(date => {
+    const grp = byDate.get(date); const sum0 = summarizeRows(grp, get);
+    sum0.unknownRegions.forEach(x => unknownRegions.add(x));
+    return { date, ...sum0, rows: grp.slice(0, MAX_SHEET_ROWS).map(fmtRow), status: 'new' };
+  });
+  const { unknownRegions: _u, ...all } = summarizeRows(days.length === 1 ? byDate.get(days[0].date) : data.filter(r => sheetDate(get(r, 'date'))), get);
+  return { ...all, name, head, days, dates: days.map(d => d.date), users: [...users], unknownRegions: [...unknownRegions], skippedUndated };
 }
 // Redraws without losing what was typed in the Quick Add form.
 function renderKeepForm() {
@@ -1235,6 +1254,8 @@ async function prepareDay(mid, date) {
   S.logs.productivity = S.logs.productivity.filter(r => r !== old);
   S.logs.savings = S.logs.savings.filter(x => x.source !== old.id); S.logs.smo = S.logs.smo.filter(x => x.source !== old.id);
 }
+const MAX_SHEET_DAYS = 62;
+const isMultiDay = () => !!(DAY_SHEET && DAY_SHEET.days.length > 1);
 async function loadDaySheet(file) {
   if (!file) return;
   if (file.size > 15 * 1024 * 1024) { toast('That file is too big (over 15 MB).', 'error'); return; }
@@ -1242,43 +1263,75 @@ async function loadDaySheet(file) {
   try { const { rows } = FB.readSheet(new Uint8Array(await file.arrayBuffer())); parsed = parseDaySheet(file.name, rows); }
   catch (e) { console.error(e); toast('Could not read that file. Save it as .xlsx and try again.', 'error'); renderKeepForm(); return; }
   if (parsed.error) { toast(parsed.error, 'error'); renderKeepForm(); return; }
-  if (parsed.dates.length > 1) { toast(`The sheet has ${parsed.dates.length} different dates (${parsed.dates.map(d => fmtDate(d)).join(', ')}). Upload one day at a time.`, 'error'); renderKeepForm(); return; }
-  if (parsed.dates[0]) {
-    await ensureYear(+parsed.dates[0].slice(0, 4));
-    const old = dayEntry(activeId(), parsed.dates[0]);
-    if (old && approvalOf(old) !== 'rejected') { toast(dupMessage(parsed.dates[0]), 'error'); renderKeepForm(); return; }
-  }
+  if (!parsed.days.length) { toast('The sheet has no dates in its Date column. Add the dates and upload it again.', 'error'); renderKeepForm(); return; }
+  if (parsed.days.length > MAX_SHEET_DAYS) { toast(`The sheet has ${parsed.days.length} different dates. Upload at most ${MAX_SHEET_DAYS} days at a time (for example one month).`, 'error'); renderKeepForm(); return; }
+  // Mark each date: new, replaces a rejected day, or already logged (skipped).
+  const mid = activeId();
+  for (const y of new Set(parsed.days.map(d => +d.date.slice(0, 4)))) await ensureYear(y);
+  parsed.days.forEach(d => { const old = dayEntry(mid, d.date); d.status = !old ? 'new' : approvalOf(old) === 'rejected' ? 'replace' : 'exists'; });
+  const usable = parsed.days.filter(d => d.status !== 'exists');
+  if (!usable.length) { toast(parsed.days.length === 1 ? dupMessage(parsed.days[0].date) : `All ${parsed.days.length} dates in this sheet are already logged.`, 'error'); renderKeepForm(); return; }
   DAY_SHEET = parsed;
   renderKeepForm();
-  if (parsed.dates[0]) { const d = $('#f-date'); if (d) d.value = parsed.dates[0]; }
-  const c = $('#f-cases'); if (c) c.value = parsed.total;
-  toast(`${parsed.total} cases (${decisionText(parsed.decisions)}) · ${fmtAED(parsed.savingsAED)} savings found in ${file.name}`, 'success');
+  const c = $('#f-cases'); if (c) c.value = parsed.days[0].total;
+  if (parsed.days.length === 1) toast(`${parsed.total} cases (${decisionText(parsed.decisions)}) · ${fmtAED(parsed.savingsAED)} savings found in ${file.name}`, 'success');
+  else toast(`${parsed.days.length} days found in ${file.name}: ${usable.length} to add${usable.length < parsed.days.length ? `, ${parsed.days.length - usable.length} already logged` : ''}`, 'success');
 }
 function daySheetBox() {
   if (!DAY_SHEET) return `<div class="mt-3 flex flex-wrap items-center gap-3">
-      <label class="${BTN_O} cursor-pointer">${ic('download', 'w-4 h-4 rotate-180')}Upload daily productivity sheet (Excel)
+      <label class="${BTN_O} cursor-pointer">${ic('download', 'w-4 h-4 rotate-180')}Upload productivity sheet (Excel)
         <input id="claims-file" type="file" accept=".xlsx,.xls,.csv" class="sr-only" data-change="claims-file"></label>
-      <span class="text-xs text-slate-500 dark:text-slate-400"><b class="text-rose-600 dark:text-rose-400">Required</b> for Work and Half Day. The portal counts every case (Approved, Pended and Denied), adds the sheet's savings and SMO cases (rows with "SMO" in Comments) and keeps the sheet with this day.</span>
+      <span class="text-xs text-slate-500 dark:text-slate-400"><b class="text-rose-600 dark:text-rose-400">Required</b> for Work and Half Day. One day or many days in one sheet: each date becomes its own day. The portal counts every case (Approved, Pended and Denied), adds the savings and SMO cases (rows with "SMO" in Comments) and keeps the sheet with each day.</span>
     </div>`;
   const f = DAY_SHEET;
   const me = S.users.find(u => u.id === activeId()) || memberById(activeId());
   const otherUser = f.users.length && me && !f.users.some(u => u.toLowerCase() === (me.name || '').toLowerCase());
+  const warn = (txt) => `<p class="mt-2 text-xs text-amber-700 dark:text-amber-300">${txt}</p>`;
+  const warnings = `${otherUser ? warn(`The sheet's User column says ${esc(f.users.join(', '))}, not ${esc(me.name)}.`) : ''}
+      ${f.unknownRegions.length ? warn(`Unknown region ${esc(f.unknownRegions.join(', '))}: its savings were counted as UAE (AED).`) : ''}
+      ${f.skippedUndated ? warn(`${f.skippedUndated} row${f.skippedUndated === 1 ? ' has' : 's have'} no date and will be left out.`) : ''}
+      ${f.days.some(d => d.total > MAX_SHEET_ROWS) ? warn(`Only the first ${MAX_SHEET_ROWS} rows of a day are kept with it.`) : ''}`;
+  if (f.days.length === 1) {
+    const d = f.days[0];
+    return `<div class="mt-3 p-3 rounded-lg border border-brandteal/30 bg-brandteal/5 dark:bg-brandteal/10 text-sm">
+      <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <span class="font-semibold text-navy dark:text-white inline-flex items-center gap-1.5">${ic('check', 'w-4 h-4 text-brandteal')}${esc(f.name)}</span>
+        <span class="text-xs text-slate-500">Date in sheet: <b class="text-slate-700 dark:text-slate-200">${fmtDate(d.date)} ${d.date.slice(0, 4)}</b></span>
+        <span id="sheet-approved" class="font-bold text-brandteal dark:text-teal-300">${d.total} cases</span>
+        <span class="text-xs text-slate-600 dark:text-slate-300">${decisionText(d.decisions)}</span>
+        <span id="sheet-savings" class="font-bold text-emerald-700 dark:text-emerald-300">${fmtAED(d.savingsAED)} savings</span>
+        <span class="text-xs text-slate-500">${d.savings.length} case${d.savings.length === 1 ? '' : 's'} with savings</span>
+        <span id="sheet-smo" class="font-bold text-navy dark:text-white">${d.smo.length} SMO</span>
+        <button type="button" data-action="claims-clear" class="ms-auto text-xs font-semibold text-slate-500 hover:text-rose-600">Remove file</button>
+      </div>
+      ${d.smo.length ? `<div class="mt-2 text-xs text-slate-600 dark:text-slate-300">SMO: ${d.smo.map(x => esc(x.claimId)).join(', ')}</div>` : ''}
+      ${d.savings.length ? `<div class="mt-2 text-xs text-slate-600 dark:text-slate-300">${d.savings.map(x => `<span class="inline-flex me-3">${esc(x.claimId)}: ${fxOf(x.country).currency} ${nf1.format(x.amount)} = ${fmtAED(x.amount * fxOf(x.country).rate)}</span>`).join('')}</div>` : ''}
+      ${d.status === 'replace' ? warn('This date was rejected before: the rejected day will be replaced.') : ''}
+      ${warnings}
+    </div>`;
+  }
+  const add = f.days.filter(d => d.status !== 'exists');
+  const statusCell = (d) => d.status === 'exists' ? badge('none', 'Already logged · skipped') : d.status === 'replace' ? badge('amber', 'Replaces rejected day') : badge('green', 'New');
+  const n = (k) => sum(add, d => d[k]);
   return `<div class="mt-3 p-3 rounded-lg border border-brandteal/30 bg-brandteal/5 dark:bg-brandteal/10 text-sm">
       <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
         <span class="font-semibold text-navy dark:text-white inline-flex items-center gap-1.5">${ic('check', 'w-4 h-4 text-brandteal')}${esc(f.name)}</span>
-        ${f.dates[0] ? `<span class="text-xs text-slate-500">Date in sheet: <b class="text-slate-700 dark:text-slate-200">${fmtDate(f.dates[0])} ${f.dates[0].slice(0, 4)}</b></span>` : ''}
-        <span id="sheet-approved" class="font-bold text-brandteal dark:text-teal-300">${f.total} cases</span>
-        <span class="text-xs text-slate-600 dark:text-slate-300">${decisionText(f.decisions)}</span>
-        <span id="sheet-savings" class="font-bold text-emerald-700 dark:text-emerald-300">${fmtAED(f.savingsAED)} savings</span>
-        <span class="text-xs text-slate-500">${f.savings.length} case${f.savings.length === 1 ? '' : 's'} with savings</span>
-        <span id="sheet-smo" class="font-bold text-navy dark:text-white">${f.smo.length} SMO</span>
+        <span id="sheet-days" class="font-bold text-brandteal dark:text-teal-300">${add.length} day${add.length === 1 ? '' : 's'} to add</span>
+        <span class="text-xs text-slate-500">${fmtDate(f.days[0].date)} – ${fmtDate(f.days[f.days.length - 1].date)} ${f.days[f.days.length - 1].date.slice(0, 4)}${add.length < f.days.length ? ` · ${f.days.length - add.length} already logged` : ''}</span>
+        <span id="sheet-approved" class="font-bold text-navy dark:text-white">${nf0.format(n('total'))} cases</span>
+        <span id="sheet-savings" class="font-bold text-emerald-700 dark:text-emerald-300">${fmtAED(n('savingsAED'))} savings</span>
+        <span id="sheet-smo" class="font-bold text-navy dark:text-white">${add.reduce((a, d) => a + d.smo.length, 0)} SMO</span>
         <button type="button" data-action="claims-clear" class="ms-auto text-xs font-semibold text-slate-500 hover:text-rose-600">Remove file</button>
       </div>
-      ${f.smo.length ? `<div class="mt-2 text-xs text-slate-600 dark:text-slate-300">SMO: ${f.smo.map(x => esc(x.claimId)).join(', ')}</div>` : ''}
-      ${f.savings.length ? `<div class="mt-2 text-xs text-slate-600 dark:text-slate-300">${f.savings.map(x => `<span class="inline-flex me-3">${esc(x.claimId)}: ${fxOf(x.country).currency} ${nf1.format(x.amount)} = ${fmtAED(x.amount * fxOf(x.country).rate)}</span>`).join('')}</div>` : ''}
-      ${otherUser ? `<p class="mt-2 text-xs text-amber-700 dark:text-amber-300">The sheet's User column says ${esc(f.users.join(', '))}, not ${esc(me.name)}.</p>` : ''}
-      ${f.unknownRegions.length ? `<p class="mt-2 text-xs text-amber-700 dark:text-amber-300">Unknown region ${esc(f.unknownRegions.join(', '))}: its savings were counted as UAE (AED).</p>` : ''}
-      ${f.total > MAX_SHEET_ROWS ? `<p class="mt-2 text-xs text-amber-700 dark:text-amber-300">Only the first ${MAX_SHEET_ROWS} rows are kept with the day.</p>` : ''}
+      <div class="mt-3 max-h-72 overflow-auto thin-scroll rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+        <table class="min-w-full text-xs"><thead class="${THEAD} sticky top-0"><tr>${['Date', 'Cases', 'Approved', 'Pended', 'Denied', 'Savings', 'SMO', ''].map(h => `<th class="${TH}">${h}</th>`).join('')}</tr></thead>
+        <tbody id="sheet-days-body" class="divide-y divide-slate-100 dark:divide-slate-800">${f.days.map(d => {
+          const t0 = decisionTotals([{ fileDecisions: d.decisions }]);
+          return `<tr class="${d.status === 'exists' ? 'opacity-50' : ''}"><td class="${TD} font-medium">${fmtDate(d.date)} <span class="text-slate-400">${dayName(d.date)}</span></td><td class="${TD} tabnum font-semibold">${d.total}</td><td class="${TD} tabnum text-emerald-700 dark:text-emerald-300">${t0.approved}</td><td class="${TD} tabnum text-amber-700 dark:text-amber-300">${t0.pended}</td><td class="${TD} tabnum text-rose-700 dark:text-rose-300">${t0.denied}</td><td class="${TD} tabnum">${d.savingsAED ? fmtAED(d.savingsAED) : '—'}</td><td class="${TD} tabnum">${d.smo.length || '—'}</td><td class="${TD}">${statusCell(d)}</td></tr>`;
+        }).join('')}</tbody></table>
+      </div>
+      <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">Each date is saved as its own ${esc(PROD_DAY_TYPE)} day, with Cases Done taken from the sheet.</p>
+      ${warnings}
     </div>`;
 }
 // "Approved 36 · Pended 9 · Denied 10" from a { decision: count } map.
@@ -1339,7 +1392,7 @@ const LOGS = {
       { name: 'dayType', label: 'Day Type', type: 'select', options: () => opt(DAY_TYPES), value: () => PROD_DAY_TYPE },
       { name: 'date', label: 'Date', type: 'date', show: (dt) => !needsFile(dt) },
       { name: 'planned', label: 'Planned in advance?', type: 'select', options: () => opt(['Yes', 'No']), show: (dt) => dt === 'Half Day' || dt === 'Unpaid Leave' },
-      { name: 'cases', label: 'Cases Done', type: 'number', min: 0, step: 1, show: needsFile },
+      { name: 'cases', label: 'Cases Done', type: 'number', min: 0, step: 1, show: (dt) => needsFile(dt) && !isMultiDay() },
       { name: 'notes', label: 'Notes', type: 'text', optional: true, show: (dt) => !needsFile(dt) },
     ],
     cols: [
@@ -1557,7 +1610,7 @@ function viewLog(key) {
     <p class="text-xs font-semibold uppercase tracking-wider text-brandteal mb-3">${t('Quick Add')}</p>
     <div class="grid sm:grid-cols-2 ${gridCls} gap-3 items-end">
       ${fields.map(field).join('')}${preview}
-      <button class="${BTN_P}">${ic('plus')}${t('Add entry')}</button>
+      <button class="${BTN_P}">${ic('plus')}${key === 'productivity' && isMultiDay() && needsFile(PROD_DAY_TYPE) ? (() => { const n = DAY_SHEET.days.filter(x => x.status !== 'exists').length; return `Add ${n} day${n === 1 ? '' : 's'}`; })() : t('Add entry')}</button>
     </div>
     ${key === 'productivity' && needsFile(PROD_DAY_TYPE) ? daySheetBox() : ''}
     ${key === 'savings' ? '<p class="mt-3 text-xs text-slate-500 dark:text-slate-400">Savings normally come in automatically from the daily productivity sheets. Add one here only to correct something.</p>' : ''}
@@ -1963,35 +2016,13 @@ document.addEventListener('submit', (e) => {
       else if (!DAY_SHEET) {
         toast('Upload the daily productivity sheet first. It is required for Work and Half Day entries.', 'error');
         $('#claims-file')?.closest('label')?.focus(); return;
-      } else if (!DAY_SHEET.dates[0]) { toast('The sheet has no date in its Date column. Add the date to the sheet and upload it again.', 'error'); return; }
+      }
     }
     const sheet = log === 'productivity' && needsFile(row.dayType) ? DAY_SHEET : null;
-    if (sheet) {
-      row.date = sheet.dates[0];
-      row.fileName = sheet.name.slice(0, 200);
-      row.fileClaims = sheet.total;
-      row.fileApproved = sheet.approved;
-      row.fileTotal = sheet.total;
-      row.fileDecisions = sheet.decisions;
-      row.fileSavingsAED = Math.round(sheet.savingsAED * 100) / 100;
-      row.fileSmo = sheet.smo.length;
-    }
     const btn = form.querySelector('button:not([type=button])'); if (btn) btn.disabled = true;
-    const base = { memberId: row.memberId, approval: row.approval, date: row.date };
-    const extra = !sheet ? [] : [
-      ...sheet.savings.map(x => ['savings', { ...base, claimId: x.claimId, country: x.country, region: x.region, decision: x.decision, amount: x.amount, notes: x.notes || 'From daily sheet' }]),
-      ...sheet.smo.map(x => ['smo', { ...base, claimId: x.claimId, specialty: '', outcome: x.outcome, notes: x.notes || 'From daily sheet' }]),
-    ];
+    if (sheet) { saveSheetDays(sheet, row, btn); return; }
     const prep = log === 'productivity' ? prepareDay(row.memberId, row.date) : Promise.resolve();
-    const saving = prep.then(() => sheet
-      ? FB.addDayWithSheet(toDoc(log, row), extra.map(([l, x]) => toDoc(l, x)), { uid: row.memberId, date: row.date, fileName: sheet.name.slice(0, 200), head: sheet.head, rows: sheet.rows.map(v => ({ v })), total: sheet.total })
-          .then(({ id, savingIds }) => {
-            extra.forEach(([l, x], i) => { x.id = savingIds[i]; x.source = id; S.logs[l].push(x); });
-            ['savings', 'smo'].forEach(l => S.logs[l].sort((a, b) => a.date.localeCompare(b.date)));
-            DAY_SHEET = null; return id;
-          })
-      : FB.addEntry(toDoc(log, row)));
-    saving.then(newId => {
+    prep.then(() => FB.addEntry(toDoc(log, row))).then(newId => {
       row.id = newId;
       S.logs[log].push(row); S.logs[log].sort((a, b) => a.date.localeCompare(b.date));
       save();
@@ -2000,9 +2031,52 @@ document.addEventListener('submit', (e) => {
       render();
       const note = row.approval === 'pending' ? ' — waiting for approval' : '';
       toast((other ? `${t('Entry added')} → ${monthName(d.getMonth())} ${d.getFullYear()}` : t('Entry added')) + note, 'success');
-    }).catch(e => { if (btn) btn.disabled = false; toast(e.code === 'duplicate-day' ? e.message : errText(e), 'error'); if (e.code === 'duplicate-day') { DAY_SHEET = null; renderKeepForm(); } });
+    }).catch(e => { if (btn) btn.disabled = false; toast(e.code === 'duplicate-day' ? e.message : errText(e), 'error'); });
   }
 });
+// Saves every date of an uploaded sheet as its own Productivity day (with its savings, SMO and sheet rows).
+// A date that turns out to be logged already is skipped; a rejected one is replaced.
+async function saveSheetDays(sheet, form, btn) {
+  const days = sheet.days.filter(d => d.status !== 'exists');
+  const single = sheet.days.length === 1;
+  let added = 0, skipped = sheet.days.length - days.length, failed = null, last = null;
+  if (!single) toast(`Saving ${days.length} days…`, 'info');
+  for (const d of days) {
+    const row = {
+      memberId: form.memberId, approval: form.approval, dayType: form.dayType, planned: form.planned || 'Yes', notes: '',
+      date: d.date, cases: single ? form.cases : d.total,
+      fileName: sheet.name.slice(0, 200), fileClaims: d.total, fileApproved: d.approved, fileTotal: d.total, fileDecisions: d.decisions,
+      fileSavingsAED: Math.round(d.savingsAED * 100) / 100, fileSmo: d.smo.length,
+    };
+    const base = { memberId: row.memberId, approval: row.approval, date: row.date };
+    const extra = [
+      ...d.savings.map(x => ['savings', { ...base, claimId: x.claimId, country: x.country, region: x.region, decision: x.decision, amount: x.amount, notes: x.notes || 'From daily sheet' }]),
+      ...d.smo.map(x => ['smo', { ...base, claimId: x.claimId, specialty: '', outcome: x.outcome, notes: x.notes || 'From daily sheet' }]),
+    ];
+    try {
+      await prepareDay(row.memberId, row.date);
+      const { id, savingIds } = await FB.addDayWithSheet(toDoc('productivity', row), extra.map(([l, x]) => toDoc(l, x)),
+        { uid: row.memberId, date: row.date, fileName: row.fileName, head: sheet.head, rows: d.rows.map(v => ({ v })), total: d.total });
+      row.id = id; S.logs.productivity.push(row);
+      extra.forEach(([l, x], i) => { x.id = savingIds[i]; x.source = id; S.logs[l].push(x); });
+      added++; last = row;
+    } catch (e) {
+      if (e.code === 'duplicate-day') { skipped++; continue; }
+      failed = e; break;
+    }
+  }
+  ['productivity', 'savings', 'smo'].forEach(l => S.logs[l].sort((a, b) => a.date.localeCompare(b.date)));
+  DAY_SHEET = null; save(); render();
+  if (btn && btn.isConnected) btn.disabled = false;
+  const pending = form.approval === 'pending' ? ' — waiting for approval' : '';
+  if (failed) toast(`${added ? `Saved ${added} day${added === 1 ? '' : 's'}, then stopped: ` : ''}${errText(failed)}${added ? ' Upload the sheet again to add the rest; saved days are skipped.' : ''}`, 'error');
+  else if (!added) toast(single ? dupMessage(sheet.days[0].date) : 'Nothing was added: every date is already logged.', 'error');
+  else if (single) {
+    const dt = parseDate(last.date);
+    const other = dt.getFullYear() !== S.ui.year || dt.getMonth() !== S.ui.month || (S.ui.mode === 'day' && dt.getDate() !== S.ui.day);
+    toast((other ? `${t('Entry added')} → ${monthName(dt.getMonth())} ${dt.getFullYear()}` : t('Entry added')) + pending, 'success');
+  } else toast(`Added ${added} day${added === 1 ? '' : 's'}${skipped ? ` · ${skipped} already logged, skipped` : ''}${pending}`, 'success');
+}
 
 document.addEventListener('change', (e) => {
   const el = e.target;
