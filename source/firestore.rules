@@ -44,6 +44,13 @@ service cloud.firestore {
       allow delete: if isOwner() && uid != request.auth.uid;
     }
 
+    // A Team Leader's decision on a claim logged by two or more users: who it counts for.
+    // Each user can read the decisions that touch their own cases.
+    match /claimSplits/{id} {
+      allow read: if isReviewer() || (isMember() && request.auth.uid in resource.data.uids);
+      allow write: if isLeader();
+    }
+
     match /settings/{id} {
       allow read: if isMember();
       allow write: if isLeader();

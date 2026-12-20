@@ -73,7 +73,10 @@ const FB = {
       entries = (await getDocs(query(collection(db, 'entries'), where('uid', '==', profile.id)))).docs.map(d => ({ id: d.id, ...d.data() }));
     }
     const st = await getDoc(doc(db, 'settings', 'global'));
-    return { users, team, entries, settings: st.exists() ? st.data() : null };
+    // Team Leader decisions on claims logged by two or more users (who the claim counts for).
+    const sq = reviewer ? collection(db, 'claimSplits') : query(collection(db, 'claimSplits'), where('uids', 'array-contains', profile.id));
+    const splits = await getDocs(sq).then(q => q.docs.map(d => ({ id: d.id, ...d.data() }))).catch(() => []);
+    return { users, team, entries, splits, settings: st.exists() ? st.data() : null };
   },
 
   // A Productivity day is stored as "<uid>_<date>", so the database holds at most one per user and date.
@@ -84,6 +87,8 @@ const FB = {
   setEntry(id, data) { return setDoc(doc(db, 'entries', id), data); },
   updateEntry(id, patch) { return updateDoc(doc(db, 'entries', id), patch); },
   deleteEntry(id) { return deleteDoc(doc(db, 'entries', id)); },
+  setSplit(id, data) { return setDoc(doc(db, 'claimSplits', id), data); },
+  deleteSplit(id) { return deleteDoc(doc(db, 'claimSplits', id)); },
   saveSettings(s) { return setDoc(doc(db, 'settings', 'global'), s); },
 
   // Creates the login on a separate app instance so the team leader stays signed in.
