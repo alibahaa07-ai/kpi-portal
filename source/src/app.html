@@ -549,11 +549,17 @@ const badge = (st, text) => `<span class="inline-flex items-center gap-1 px-2 py
 const statusBadge = (p) => badge(statusOf(p));
 const progress = (p, h = 'h-2') => { const st = statusOf(p); const w = p == null ? 0 : Math.min(100, Math.max(0, p * 100)); return `<div class="w-full ${h} rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"><div class="${h} rounded-full ${STATUS[st].bar}" style="width:${w}%"></div></div>`; };
 
+// The company logo (src/img/logo.png, and a white version for dark mode), inlined by build.sh.
+const LOGO_SRC = '__LOGO__', LOGO_DARK_SRC = '__LOGO_DARK__';
+const LOGO_H = { 'text-xl': 'h-6', 'text-[22px]': 'h-7', 'text-2xl': 'h-7', 'text-3xl': 'h-9' };
 function logo(size = 'text-2xl', onWhite = false) {
-  const navy = onWhite ? 'text-navy' : 'text-navy dark:text-white';
-  return `<span class="inline-flex items-baseline font-bold tracking-tight leading-none ${size} select-none" dir="ltr" aria-label="NEXtCARE">
-    <span class="${navy}">nex</span><span class="relative text-brandteal">t<span class="absolute -top-[0.18em] -end-[0.22em] w-[0.22em] h-[0.22em] rounded-full bg-brandteal"></span></span><span class="${navy} ms-[0.1em]">care</span></span>`;
+  const h = LOGO_H[size] || 'h-7';
+  const img = (src, cls) => `<img src="${src}" alt="nextcare" class="${h} w-auto ${cls}" draggable="false">`;
+  return `<span class="inline-flex items-center select-none" dir="ltr">${onWhite ? img(LOGO_SRC, '') : img(LOGO_SRC, 'dark:hidden') + img(LOGO_DARK_SRC, 'hidden dark:block')}</span>`;
 }
+// The main page: the Team Leader Sheet for reviewers, the Dashboard for everyone else.
+const homeTab = () => isReviewer() ? 'team' : 'dashboard';
+const homeLogo = (size) => `<button type="button" data-action="go-home" class="rounded-md cursor-pointer hover:opacity-80 focus:outline-none focus-visible:ring-2 focus-visible:ring-brandteal/50 transition-opacity" aria-label="Go to the main page" title="Main page">${logo(size)}</button>`;
 
 /* ============================================================
    TOASTS & MODAL
@@ -802,7 +808,7 @@ function viewShell() {
     <div class="h-full px-3 sm:px-5 flex items-center gap-3">
       <button class="${ICON_BTN} lg:hidden" data-action="drawer-open" aria-label="Menu">${ic('menu', 'w-5 h-5')}</button>
       <div class="flex items-center gap-3 min-w-0">
-        <span class="px-1">${logo('text-[22px]')}</span>
+        <span class="px-1 flex">${homeLogo('text-[22px]')}</span>
         <span class="hidden md:block h-6 w-px bg-slate-200 dark:bg-slate-700"></span>
         <span class="hidden md:block text-sm font-semibold text-slate-600 dark:text-slate-300 truncate">${t('KPI Scorecard & Operations Tracker')}</span>
       </div>
@@ -821,7 +827,7 @@ function viewShell() {
     <div class="lg:hidden fixed inset-0 z-50">
       <div class="absolute inset-0 bg-slate-950/50" data-action="drawer-close"></div>
       <aside class="absolute inset-y-0 start-0 w-72 max-w-[85vw] flex flex-col bg-white dark:bg-slate-900 shadow-xl">
-        <div class="h-16 px-4 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">${logo('text-xl')}<button class="${ICON_BTN}" data-action="drawer-close" aria-label="Close">${ic('x')}</button></div>
+        <div class="h-16 px-4 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">${homeLogo('text-xl')}<button class="${ICON_BTN}" data-action="drawer-close" aria-label="Close">${ic('x')}</button></div>
         <div class="px-4 pt-4"><span class="w-full inline-flex items-center justify-center gap-2 h-9 rounded-full border border-brandteal/30 bg-brandteal/10 text-brandteal dark:text-teal-300 text-xs font-semibold">${esc(SESSION.name)} · ${myRoleLabel()}</span></div>
         ${sidebarNav()}
       </aside>
@@ -2004,6 +2010,7 @@ document.addEventListener('click', (e) => {
         .catch(e => { el.disabled = false; toast(errText(e), 'error'); });
       break;
     }
+    case 'go-home': S.ui.tab = homeTab(); S.ui.drawer = false; save(); render(); window.scrollTo({ top: 0 }); break;
     case 'nav': if (el.dataset.tab === 'duplicates') DUP.key = null; S.ui.tab = el.dataset.tab; S.ui.drawer = false; save(); render(); window.scrollTo({ top: 0 }); break;
     case 'drawer-open': S.ui.drawer = true; render(); break;
     case 'drawer-close': S.ui.drawer = false; render(); break;
