@@ -5624,6 +5624,11 @@ async function startSession(user, fresh) {
 }
 function boot() {
   applyChrome();
+  // The test site (built from config.test.js) is marked so nobody mistakes it for the real portal.
+  if (window.PORTAL_ENV === 'test') {
+    document.title = 'TEST · ' + document.title;
+    document.body.insertAdjacentHTML('beforeend', '<div style="position:fixed;left:50%;bottom:12px;transform:translateX(-50%);z-index:90;padding:6px 16px;border-radius:999px;background:#F59E0B;color:#fff;font:700 12px/1.4 Inter,system-ui,sans-serif;letter-spacing:.08em;box-shadow:0 8px 24px -8px rgba(0,0,0,.4);pointer-events:none">TEST SITE · NOT REAL DATA</div>');
+  }
   const cfg = window.FIREBASE_CONFIG;
   if (!window.FB || !cfg || !cfg.apiKey || /PASTE|YOUR_/i.test(cfg.apiKey)) { PHASE = 'noconfig'; render(); return; }
   try { FB.init(cfg); } catch (e) { PHASE = 'noconfig'; PHASE_MSG = e.message; render(); return; }
