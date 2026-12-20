@@ -4909,6 +4909,7 @@ function roleCell(mem) {
    The same claim (ASOP #) in the daily sheets of two or more users.
    ============================================================ */
 let DUP = { key: null, loading: false, error: '', groups: [], sheets: 0 };
+const DUP_TYPES = [['all', 'All repeats'], ['users', 'Between users'], ['self', 'Same user']];
 const DUP_SCOPES = [['period', 'Selected period'], ['3m', 'Last 3 months'], ['year', 'Whole year']];
 function dupRange() {
   const y = S.ui.year, m = S.ui.month, sc = S.ui.dupScope || 'period';
@@ -4929,18 +4930,18 @@ async function loadDuplicates(key, from, to) {
       const head = sh.head || [];
       const ci = head.findIndex(h => /asop|claim/i.test(h)); if (ci < 0) return;
       const di = head.findIndex(h => /decision/i.test(h));
-      const seen = new Set();
-      sh.rows.forEach(row => {
-        const k = claimKey(row[ci]); if (!k || seen.has(k)) return; seen.add(k);
+      sh.rows.forEach((row, ri) => {
+        const k = claimKey(row[ci]); if (!k) return;
         if (!map.has(k)) map.set(k, []);
-        map.get(k).push({ entryId: sh.id, uid: sh.uid, date: sh.date, decision: di >= 0 ? String(row[di] ?? '') : '', claim: String(row[ci]).trim() });
+        map.get(k).push({ entryId: sh.id, uid: sh.uid, date: sh.date, decision: di >= 0 ? String(row[di] ?? '') : '', claim: String(row[ci]).trim(), row: ri + 1 });
       });
     });
     const groups = [];
     map.forEach((hits, k) => {
-      if (new Set(hits.map(h => h.uid)).size < 2) return;
-      hits.sort((a, b) => a.date.localeCompare(b.date));
-      groups.push({ claim: hits[0].claim, key: k, hits, last: hits[hits.length - 1].date });
+      if (hits.length < 2) return;
+      hits.sort((a, b) => a.date.localeCompare(b.date) || a.row - b.row);
+      const users = new Set(hits.map(h => h.uid)).size;
+      groups.push({ claim: hits[0].claim, key: k, hits, users, type: users > 1 ? 'users' : 'self', last: hits[hits.length - 1].date });
     });
     groups.sort((a, b) => b.last.localeCompare(a.last) || a.key.localeCompare(b.key));
     DUP = { key, loading: false, error: '', groups, sheets: sheets.length };
@@ -4957,44 +4958,51 @@ function viewDuplicates() {
   const apprBadge = (r) => !r ? '' : r.approval === 'pending' ? badge('amber', 'Waiting approval') : r.approval === 'rejected' ? badge('red', 'Rejected') : '';
   const scopeSel = `<label class="inline-flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">Compare
     <select data-change="dup-scope" class="${SELECT_SM} font-semibold">${DUP_SCOPES.map(([v, l]) => `<option value="${v}" ${(S.ui.dupScope || 'period') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">Show
+    <select data-change="dup-type" class="${SELECT_SM} font-semibold">${DUP_TYPES.map(([v, l]) => `<option value="${v}" ${(S.ui.dupType || 'all') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <button type="button" data-action="dup-refresh" class="${BTN_O} h-9">Refresh</button>`;
-  const head = pageHeader('Duplicate Claims', 'The same claim (ASOP #) found in the daily sheets of two or more users. Visible to the Owner and Team Leaders only.', `<span class="inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-navy/5 dark:bg-white/5 border border-navy/10 dark:border-white/10 text-sm font-semibold text-navy dark:text-slate-200">${ic('calendar', 'w-3.5 h-3.5')}${esc(label)}</span>${scopeSel}`);
+  const head = pageHeader('Duplicate Claims', 'The same claim (ASOP #) logged more than once: by two or more users, or twice by the same user. Visible to the Owner and Team Leaders only.', `<span class="inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-navy/5 dark:bg-white/5 border border-navy/10 dark:border-white/10 text-sm font-semibold text-navy dark:text-slate-200">${ic('calendar', 'w-3.5 h-3.5')}${esc(label)}</span>${scopeSel}`);
   if (DUP.loading || DUP.key !== key) return head + `<div class="${CARD} p-10 text-center text-slate-500">Checking the daily sheets…</div>`;
   if (DUP.error) return head + `<div class="${CARD} p-10 text-center text-rose-600">${esc(DUP.error)}</div>`;
-  const G = DUP.groups;
-  // Per user: shared claims, and how many of them someone else had logged on an earlier day.
+  const ALL = DUP.groups; const typ = S.ui.dupType || 'all';
+  const G = typ === 'all' ? ALL : ALL.filter(g => g.type === typ);
+  // Per user: claims shared with others, how many of them someone else logged on an earlier day,
+  // and extra times the user logged a claim they had already logged themselves.
   const per = new Map();
   G.forEach(g => {
     const first = g.hits[0].date;
     new Set(g.hits.map(h => h.uid)).forEach(uid => {
-      const p = per.get(uid) || { shared: 0, later: 0 }; p.shared++;
-      if (g.hits.some(h => h.uid === uid && h.date > first) && !g.hits.some(h => h.uid === uid && h.date === first)) p.later++;
+      const p = per.get(uid) || { shared: 0, later: 0, own: 0 };
+      const mine = g.hits.filter(h => h.uid === uid);
+      p.own += mine.length - 1;
+      if (g.users > 1) { p.shared++; if (!mine.some(h => h.date === first)) p.later++; }
       per.set(uid, p);
     });
   });
-  const users = [...per.entries()].sort((a, b) => b[1].later - a[1].later || b[1].shared - a[1].shared);
+  const users = [...per.entries()].sort((a, b) => b[1].later - a[1].later || b[1].own - a[1].own || b[1].shared - a[1].shared);
+  const nUsers = ALL.filter(g => g.type === 'users').length, nSelf = ALL.filter(g => g.type === 'self').length;
   const cards = `<div class="grid sm:grid-cols-3 gap-4 mb-6">
-    ${statCard('alert', 'Claims found under 2+ users', `<span class="${G.length ? 'text-rose-600 dark:text-rose-400' : ''}">${G.length}</span>`, `${DUP.sheets} daily sheets checked`, '', G.length ? 'text-rose-600 bg-rose-100 dark:bg-rose-900/40 dark:text-rose-300' : undefined)}
-    ${statCard('users', 'Users involved', users.length, users.length ? 'See the table below' : 'Nobody shares a claim')}
-    ${statCard('activity', 'Extra cases counted', G.reduce((s, g) => s + g.hits.length - 1, 0), 'Every user after the first one on each claim')}
+    ${statCard('alert', 'Claims under 2+ users', `<span class="${nUsers ? 'text-rose-600 dark:text-rose-400' : ''}">${nUsers}</span>`, `${DUP.sheets} daily sheets checked`, '', nUsers ? 'text-rose-600 bg-rose-100 dark:bg-rose-900/40 dark:text-rose-300' : undefined)}
+    ${statCard('users', 'Claims repeated by the same user', `<span class="${nSelf ? 'text-amber-600 dark:text-amber-400' : ''}">${nSelf}</span>`, 'Same number logged twice or more by one user', '', nSelf ? 'text-amber-700 bg-amber-100 dark:bg-amber-900/40 dark:text-amber-300' : undefined)}
+    ${statCard('activity', 'Extra cases counted', G.reduce((s, g) => s + g.hits.length - 1, 0), 'Every time after the first, on the claims shown')}
   </div>`;
-  if (!G.length) return head + cards + `<div class="${CARD} p-10 text-center"><p class="font-semibold text-emerald-700 dark:text-emerald-300">No claim appears under more than one user in this period.</p><p class="mt-1 text-sm text-slate-500">Only uploaded daily sheets are checked.</p></div>`;
+  if (!G.length) return head + cards + `<div class="${CARD} p-10 text-center"><p class="font-semibold text-emerald-700 dark:text-emerald-300">${typ === 'self' ? 'No user logged the same claim twice in this period.' : typ === 'users' ? 'No claim appears under more than one user in this period.' : 'No claim was logged more than once in this period.'}</p><p class="mt-1 text-sm text-slate-500">Only uploaded daily sheets are checked. A different number after "/" is a resubmission and is not a repeat.</p></div>`;
   const perTable = `<div class="${CARD} overflow-hidden mb-6"><div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800"><h2 class="font-semibold">By user</h2>
-    <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">"Logged after another user" counts claims that another user had already logged on an earlier day.</p></div>
-    <div class="overflow-x-auto thin-scroll"><table class="min-w-full text-sm"><thead class="${THEAD}"><tr><th class="${TH}">User</th><th class="${TH}">Shared claims</th><th class="${TH}">Logged after another user</th></tr></thead>
-    <tbody class="divide-y divide-slate-100 dark:divide-slate-800">${users.map(([uid, p]) => `<tr><td class="${TD} font-medium">${nameOf(uid)}</td><td class="${TD} tabnum">${p.shared}</td><td class="${TD} tabnum ${p.later ? 'text-rose-600 dark:text-rose-400 font-semibold' : ''}">${p.later}</td></tr>`).join('')}</tbody></table></div></div>`;
+    <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">"Logged after another user": claims another user had already logged on an earlier day. "Own repeats": extra times the user logged a claim they had already logged.</p></div>
+    <div class="overflow-x-auto thin-scroll"><table class="min-w-full text-sm"><thead class="${THEAD}"><tr><th class="${TH}">User</th><th class="${TH}">Shared claims</th><th class="${TH}">Logged after another user</th><th class="${TH}">Own repeats</th></tr></thead>
+    <tbody class="divide-y divide-slate-100 dark:divide-slate-800">${users.map(([uid, p]) => `<tr><td class="${TD} font-medium">${nameOf(uid)}</td><td class="${TD} tabnum">${p.shared}</td><td class="${TD} tabnum ${p.later ? 'text-rose-600 dark:text-rose-400 font-semibold' : ''}">${p.later}</td><td class="${TD} tabnum ${p.own ? 'text-amber-700 dark:text-amber-400 font-semibold' : ''}">${p.own}</td></tr>`).join('')}</tbody></table></div></div>`;
   const rows = G.map(g => `<tr data-q="${esc(g.key.toLowerCase() + ' ' + g.hits.map(h => nameOf(h.uid)).join(' ').toLowerCase())}" class="align-top">
-      <td class="${TD} font-semibold tabnum">${esc(g.claim)}</td>
+      <td class="${TD}"><p class="font-semibold tabnum">${esc(g.claim)}</p><p class="mt-1">${g.type === 'users' ? badge('red', 'Between users') : badge('amber', 'Same user')}</p></td>
       <td class="${TD}"><div class="space-y-1.5">${g.hits.map((h, i) => `<div class="flex flex-wrap items-center gap-2">
         <span class="w-5 text-xs text-slate-400 tabnum">${i + 1}.</span><span class="font-medium">${nameOf(h.uid)}</span>
-        <span class="text-slate-500 text-xs">${fmtDate(h.date)} ${h.date.slice(0, 4)}</span>${decBadge(h.decision)}${apprBadge(entryOf(h.entryId))}
+        <span class="text-slate-500 text-xs">${fmtDate(h.date)} ${h.date.slice(0, 4)} · row ${h.row}</span>${decBadge(h.decision)}${apprBadge(entryOf(h.entryId))}
         <button type="button" data-action="dup-sheet" data-id="${esc(h.entryId)}" data-uid="${esc(h.uid)}" data-date="${esc(h.date)}" data-claim="${esc(h.claim)}" class="text-xs font-semibold text-brandteal hover:underline">Open sheet</button></div>`).join('')}</div></td>
-      <td class="${TD} tabnum">${new Set(g.hits.map(h => h.uid)).size}</td></tr>`).join('');
+      <td class="${TD} tabnum">${g.users}</td><td class="${TD} tabnum">${g.hits.length}</td></tr>`).join('');
   return head + cards + perTable + `<div class="${CARD} overflow-hidden">
     <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3"><div><h2 class="font-semibold">Claims</h2>
-      <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Oldest first under each claim. A claim can be worked twice for a real reason (for example a pended case picked up later): check the sheets before acting.</p></div>
+      <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Oldest first under each claim. The full number is compared: a different number after "/" is a resubmission and is not a repeat. A claim can still be worked twice for a real reason: check the sheets before acting.</p></div>
       <input data-input="dup-q" class="${INPUT} h-9 w-60" placeholder="Search claim or user…" aria-label="Search claims"></div>
-    <div class="overflow-x-auto thin-scroll"><table class="min-w-full text-sm"><thead class="${THEAD}"><tr><th class="${TH}">Claim (ASOP #)</th><th class="${TH}">Logged by</th><th class="${TH}">Users</th></tr></thead>
+    <div class="overflow-x-auto thin-scroll"><table class="min-w-full text-sm"><thead class="${THEAD}"><tr><th class="${TH}">Claim (ASOP #)</th><th class="${TH}">Logged by</th><th class="${TH}">Users</th><th class="${TH}">Times</th></tr></thead>
     <tbody id="dup-body" class="divide-y divide-slate-100 dark:divide-slate-800">${rows}</tbody></table></div></div>`;
 }
 
@@ -5422,6 +5430,7 @@ async function saveSheetDays(sheet, form, btn) {
 document.addEventListener('change', (e) => {
   const el = e.target;
   const ch = el.dataset.change;
+  if (ch === 'dup-type') { S.ui.dupType = el.value; save(); render(); return; }
   if (ch === 'dup-scope') { S.ui.dupScope = el.value; save(); render(); return; }
   if (ch === 'appr-who') { S.ui.apprWho = el.value; render(); return; }
   if (ch === 'claims-file') { loadDaySheet(el.files && el.files[0]); return; }
