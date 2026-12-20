@@ -62,7 +62,7 @@ const KPI_DEFS = [
   { key: 'schedule', label: 'Schedule adherence' },
   { key: 'learning', label: 'Learning hours' },
 ];
-const DAY_TYPES = ['Work', 'Half Day', 'Off', 'Unpaid Leave', 'Annual Leave'];
+const DAY_TYPES = ['Work', 'Half Day', 'Sick Leave', 'Off', 'Unpaid Leave', 'Annual Leave'];
 const MONTHS_EN = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 const MONTHS_AR = ['يناير','فبراير','مارس','أبريل','مايو','يونيو','يوليو','أغسطس','سبتمبر','أكتوبر','نوفمبر','ديسمبر'];
 const DAYS_EN = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
@@ -389,9 +389,10 @@ async function reloadData(profile) {
   S.logs = emptyLogs();
   mergeEntries(d.entries);
   setSplits(d.splits || []);
+  setRosters(d.rosters || []);
   S.meId = profile.id;
   if (isReviewer() && !S.team.find(m => m.id === S.ui.activeMember)) S.ui.activeMember = (S.team.find(m => m.id === S.meId) || S.team[0])?.id || null;
-  if ((!isReviewer() && ['team', 'approvals'].includes(S.ui.tab)) || (!isLeader() && ['settings', 'analytics', 'duplicates'].includes(S.ui.tab))) S.ui.tab = 'dashboard';
+  if ((!isReviewer() && ['team', 'approvals'].includes(S.ui.tab)) || (!isLeader() && ['settings', 'analytics', 'duplicates', 'roster'].includes(S.ui.tab))) S.ui.tab = 'dashboard';
   _asOf = null;
 }
 
@@ -418,7 +419,42 @@ const rowsAll = (log, mid, m, d = null) => S.logs[log].filter(r => r.memberId ==
 // claim shared between users can take it off one user's cases.
 const downHours = (mid, date) => S.logs.system.reduce((a, r) => a + (r.memberId === mid && r.date === date && r.type === 'IT Incident' && counts(r) ? (+r.hours || 0) : 0), 0);
 const baseTarget = (r) => S.settings.dailyProductivityTarget * dayFactor(r.dayType);
-const dayTarget = (r) => { const b = baseTarget(r); return b ? Math.max(0, b - (+S.settings.casesPerDownHour || 0) * downHours(r.memberId, r.date)) : 0; };
+const downCut = (mid, date) => (+S.settings.casesPerDownHour || 0) * downHours(mid, date);
+// Shift roster: uid -> Map(date -> code). A later month's roster wins where two overlap.
+let ROSTERS = [], RMAP = new Map(), RMONTHS = new Set();
+const isShift = (c) => /\d{1,2}(:\d{2})?\s*(AM|PM)/i.test(String(c || ''));
+const isOffCode = (c) => /^(off|day ?off|rest)$/i.test(String(c || '').trim());
+function setRosters(list) {
+  ROSTERS = list.slice().sort((a, b) => a.id.localeCompare(b.id)); RMAP = new Map(); RMONTHS = new Set();
+  ROSTERS.forEach(ro => (ro.people || []).forEach(pp => { if (!pp.uid) return;
+    const mp = RMAP.get(pp.uid) || new Map(); RMAP.set(pp.uid, mp);
+    Object.entries(pp.days || {}).forEach(([d, c]) => { mp.set(d, c); RMONTHS.add(pp.uid + '|' + d.slice(0, 7)); }); }));
+}
+const rosterCode = (mid, date) => RMAP.get(mid)?.get(date);
+const hasRoster = (mid, y, m) => RMONTHS.has(`${mid}|${y}-${pad(m + 1)}`);
+// Required cases on a roster day: 55 on a shift day; an approved Half Day halves it, approved
+// Sick Leave / leave / Off removes it; approved system downtime takes 6 cases an hour off.
+const LEAVE_TYPES = ['Sick Leave', 'Off', 'Unpaid Leave', 'Annual Leave'];
+function rosterTarget(mid, date) {
+  if (!isShift(rosterCode(mid, date))) return 0;
+  const e = dayEntry(mid, date); const ok = e && counts(e);
+  const b = ok && LEAVE_TYPES.includes(e.dayType) ? 0 : S.settings.dailyProductivityTarget * (ok && e.dayType === 'Half Day' ? S.settings.halfDayFactor : 1);
+  return b ? Math.max(0, b - downCut(mid, date)) : 0;
+}
+const dayTarget = (r) => rosterCode(r.memberId, r.date) !== undefined ? rosterTarget(r.memberId, r.date) : (() => { const b = baseTarget(r); return b ? Math.max(0, b - downCut(r.memberId, r.date)) : 0; })();
+// The month's roster figures for one person: required for the whole month and up to today.
+function rosterMonth(mid, m, d = null) {
+  if (!hasRoster(mid, S.ui.year, m)) return null;
+  const pre = `${S.ui.year}-${pad(m + 1)}`, today = isoDate(asOf());
+  let days = 0, month = 0, due = 0, off = 0, leave = 0, dueDays = 0;
+  RMAP.get(mid).forEach((c, date) => {
+    if (!date.startsWith(pre) || (d != null && +date.slice(8, 10) !== d)) return;
+    if (isShift(c)) { const tg = rosterTarget(mid, date); days++; month += tg; if (date <= today) { due += tg; dueDays++; } }
+    else if (isOffCode(c)) off++; else leave++;
+  });
+  return { days, month, due, dueDays, off, leave };
+}
+const rosterState = (done, req) => !req ? null : done < req ? ['red', 'Under productivity'] : done === req ? ['green', 'Achieved'] : ['green', 'Above target'];
 let SPLITS = [], SPLIT_CUT = new Map();
 function setSplits(list) {
   SPLITS = list; SPLIT_CUT = new Map();
@@ -463,7 +499,8 @@ function calc(mid, m, d = null) {
   const per = d == null ? 1 : 1 / workdays(S.ui.year, m);
   const prod = rowsFor('productivity', mid, m, d);
   const casesDone = sum(prod, casesOf);
-  const targetCases = sum(prod, dayTarget);
+  const ros = rosterMonth(mid, m, d);
+  const targetCases = ros ? ros.due : sum(prod, dayTarget);
   const downH = sum(prod, r => baseTarget(r) ? downHours(r.memberId, r.date) : 0);
   const unplanned = prod.filter(isUnplanned).length;
   const dec = decisionTotals(prod);
@@ -501,7 +538,7 @@ function calc(mid, m, d = null) {
     kpi, earned, activeWeight, total: activeWeight > 0 ? earned / activeWeight : null,
     casesDone, targetCases, unplanned, dec, savingsAED, savingsCount: sav.length, smoCount: smo.length, qa, leakage,
     leakagePct: casesDone ? leakage / casesDone : null, overdue, underDiscussion, qCount: q.length,
-    fuDone, fuMissed, hours,
+    fuDone, fuMissed, hours, roster: ros,
     itIncidents: sys.filter(r => r.type === 'IT Incident').length,
     dataChanged: sys.filter(r => r.type === 'Data changed by another user').length + sum(prod, r => +r.fileDataChanged || 0),
     minutesLost: sum(sys, r => (+r.minutes || 0) + (+r.hours || 0) * 60), downHours: downH,
@@ -786,7 +823,7 @@ const NAV = [
     { id: 'approvals', label: 'Approvals', icon: 'inbox', reviewerOnly: true },
     { id: 'duplicates', label: 'Duplicate Claims', icon: 'copy', leaderOnly: true },
   ] },
-  { group: 'Admin', items: [{ id: 'settings', label: 'Users & Settings', icon: 'cog', leaderOnly: true }] },
+  { group: 'Admin', items: [{ id: 'roster', label: 'Roster', icon: 'calendar', leaderOnly: true }, { id: 'settings', label: 'Users & Settings', icon: 'cog', leaderOnly: true }] },
 ];
 // Pages with tabs inside, and the old page names that now live in them.
 const SUBS = {
@@ -957,7 +994,7 @@ function viewShell() {
 }
 
 function viewTab() {
-  if (isReviewer() && !S.team.length && !['team', 'settings', 'approvals', 'duplicates'].includes(S.ui.tab)) {
+  if (isReviewer() && !S.team.length && !['team', 'settings', 'approvals', 'duplicates', 'roster'].includes(S.ui.tab)) {
     return `<div class="${CARD} p-10 text-center max-w-lg mx-auto mt-10"><span class="mx-auto w-12 h-12 rounded-full bg-brandteal/10 text-brandteal flex items-center justify-center">${ic('users', 'w-6 h-6')}</span>
       <p class="mt-4 font-semibold">${t('Add your first team member to start.')}</p>${isLeader() ? `<button data-action="add-member" class="${BTN_T} mt-4">${t('+ Add Team Member')}</button>` : ''}</div>`;
   }
@@ -971,6 +1008,7 @@ function viewTab() {
     case 'dashboard': return subOf('dashboard') === 'year' ? viewMonthly() : viewDashboard();
     case 'settings': return isLeader() ? viewSettings() : viewDashboard();
     case 'duplicates': return isLeader() ? viewDuplicates() : viewDashboard();
+    case 'roster': return isLeader() ? viewRoster() : viewDashboard();
     default: return LOGS[S.ui.tab] ? viewLog(S.ui.tab) : viewDashboard();
   }
 }
@@ -1088,18 +1126,24 @@ function monthCalendar(id, m) {
   const y = S.ui.year, n = new Date(y, m + 1, 0).getDate(), first = (new Date(y, m, 1).getDay() + 6) % 7;
   const today = isoDate(asOf()); const byDate = new Map(rowsAll('productivity', id, m).map(r => [r.date, r]));
   const shade = (p) => p >= 1.05 ? ['#00666A', '#fff'] : p >= 0.95 ? ['#008A8E', '#fff'] : p >= 0.85 ? ['#5BB5B7', '#0F172A'] : ['#B7E0E1', '#0F172A'];
-  let worked = 0, cases = 0, best = null;
+  let worked = 0, cases = 0, best = null, missing = 0;
   let cells = Array.from({ length: first }, () => '<div></div>').join('');
   for (let d = 1; d <= n; d++) {
     const date = `${y}-${pad(m + 1)}-${pad(d)}`; const r = byDate.get(date); const sel = curDay() === d;
     let style = '', cls = 'border border-slate-200 dark:border-slate-700 text-slate-400', tip = `${d} ${MONTH_SHORT(m)}: nothing logged`;
     if (date > today) { cls = 'border border-dashed border-slate-200 dark:border-slate-800 text-slate-300 dark:text-slate-600'; tip = `${d} ${MONTH_SHORT(m)}`; }
+    const rc = rosterCode(id, date);
+    if (rc !== undefined && !r) {
+      if (!isShift(rc)) { cls = 'bg-slate-100 dark:bg-slate-800 text-slate-400'; tip = `${d} ${MONTH_SHORT(m)}: ${rc} (roster)`; }
+      else if (date < today) { cls = 'border-2 border-dashed border-rose-400 text-rose-600 dark:text-rose-400'; tip = `${d} ${MONTH_SHORT(m)}: shift ${rc} · no sheet uploaded`; missing++; }
+      else { cls = 'border border-brandteal/50 text-brandteal'; tip = `${d} ${MONTH_SHORT(m)}: shift ${rc} · ${rosterTarget(id, date)} cases required`; }
+    }
     if (r) {
       const tg = dayTarget(r); const a = approvalOf(r);
       if (!tg) { cls = 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'; tip = `${d} ${MONTH_SHORT(m)}: ${r.dayType}`; }
       else {
         const p = casesOf(r) / tg; const [bg, fg] = shade(p); style = `background:${bg};color:${fg}`; cls = '';
-        tip = `${d} ${MONTH_SHORT(m)}: ${r.cases} cases (${Math.round(p * 100)}% of ${tg})${a !== 'approved' ? ` · ${a === 'pending' ? 'waiting approval' : 'rejected'}` : ''}`;
+        tip = `${d} ${MONTH_SHORT(m)}: ${r.cases} cases (${Math.round(p * 100)}% of ${tg})${rc ? ` · shift ${rc}` : ''}${a !== 'approved' ? ` · ${a === 'pending' ? 'waiting approval' : 'rejected'}` : ''}`;
         if (a === 'approved') { worked++; cases += casesOf(r); if (!best || casesOf(r) > best.cases) best = { d, cases: casesOf(r) }; }
       }
       if (a === 'pending') cls += ' outline outline-2 outline-dashed outline-amber-500 outline-offset-[-3px]';
@@ -1115,6 +1159,7 @@ function monthCalendar(id, m) {
       ${key.map(([c, l]) => `<p class="flex items-center gap-2"><i class="w-3.5 h-3.5 rounded" style="background:${c}"></i>${l}</p>`).join('')}
       <p class="flex items-center gap-2"><i class="w-3.5 h-3.5 rounded bg-slate-200 dark:bg-slate-700"></i>Off / leave</p>
       <p class="flex items-center gap-2"><i class="w-3.5 h-3.5 rounded outline outline-2 outline-dashed outline-amber-500 outline-offset-[-2px]"></i>Waiting approval</p>
+      ${hasRoster(id, y, m) ? `<p class="flex items-center gap-2"><i class="w-3.5 h-3.5 rounded border border-brandteal/60"></i>Shift day (roster)</p><p class="flex items-center gap-2"><i class="w-3.5 h-3.5 rounded border-2 border-dashed border-rose-400"></i>Missing sheet${missing ? ` <b class="text-rose-600 dark:text-rose-400">${missing}</b>` : ''}</p>` : ''}
       <p class="pt-2 text-slate-500">${worked} approved day${worked === 1 ? '' : 's'} · <b class="tabnum text-slate-700 dark:text-slate-200">${nf0.format(cases)}</b> cases${best ? `<br>Best day: ${best.d} ${MONTH_SHORT(m)} (${best.cases})` : ''}</p>
     </div></div>`;
 }
@@ -1180,6 +1225,111 @@ function countryStats(from, to) {
 function countryRange() {
   if ((S.ui.ctyScope || 'period') === 'year') return [`${S.ui.year}-01-01`, `${S.ui.year}-12-31`, `Whole year ${S.ui.year}`];
   const [f, t2] = periodBounds(); return [f, t2, periodLabel()];
+}
+// "Required this month" strip, from the shift roster.
+function rosterStrip(id) {
+  const m = S.ui.month; const ro = rosterMonth(id, m); if (!ro) return '';
+  const c = calc(id, m); const done = c.casesDone;
+  const st = rosterState(done, ro.month), stNow = rosterState(done, ro.due);
+  const pct = ro.month ? Math.min(1, done / ro.month) : 0, duePct = ro.month ? Math.min(1, ro.due / ro.month) : 0;
+  const past = `${S.ui.year}-${pad(m + 1)}-31` < isoDate(asOf());
+  const show = past ? st : stNow;
+  return `<div id="roster-strip" class="${CARD} p-4 sm:p-5 mb-4">
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div><p class="text-xs font-semibold uppercase tracking-wider text-brandteal">Roster · ${monthName(m)} ${S.ui.year}</p>
+        <p class="mt-1 text-lg font-bold">Required this month: <span class="tabnum">${nf0.format(ro.month)}</span> cases <span class="text-sm font-medium text-slate-500">· ${ro.days} shift day${ro.days === 1 ? '' : 's'} × ${S.settings.dailyProductivityTarget}${ro.days * S.settings.dailyProductivityTarget !== ro.month ? ', after half days, leave and downtime' : ''}</span></p>
+        <p class="text-sm text-slate-600 dark:text-slate-300">Done <b class="tabnum">${nf0.format(done)}</b>${past ? '' : ` · due by today <b class="tabnum">${nf0.format(ro.due)}</b>`} · ${done >= ro.month ? `<b class="text-emerald-700 dark:text-emerald-300">${nf0.format(done - ro.month)} above the month</b>` : `<b class="tabnum">${nf0.format(ro.month - done)}</b> to go`}</p></div>
+      ${show ? badge(show[0], show[1]) : ''}
+    </div>
+    <div class="mt-3 relative h-2.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+      <div class="h-full rounded-full ${show && show[0] === 'red' ? 'bg-rose-500' : 'bg-emerald-500'}" style="width:${pct * 100}%"></div>
+      ${past ? '' : `<span class="absolute top-0 bottom-0 w-0.5 bg-navy dark:bg-white" style="left:${duePct * 100}%" ${tipAttr(`Due by today: ${nf0.format(ro.due)}`)}></span>`}
+    </div>
+    <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">${ro.off} off · ${ro.leave} leave/other in the roster. A Half Day or Sick Leave changes the required cases once a Team Leader approves it.</p>
+  </div>`;
+}
+
+// ---------- Roster upload (Team Leader) ----------
+let ROSTER_DRAFT = null;
+const normName = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9\u0600-\u06ff]+/g, ' ').trim();
+function parseRoster(fileName, book) {
+  for (const { sheet, rows } of book) {
+    const hi = rows.findIndex(r => /^name$/i.test(String(r[0] || '').trim()) && r.filter(v => sheetDate(v)).length >= 5);
+    if (hi < 0) continue;
+    const head = rows[hi]; const si = head.findIndex(h => /short/i.test(String(h)));
+    const cols = head.map((v, i) => [i, typeof v === 'number' ? sheetDate(v) : '']).filter(([, d]) => d);
+    const people = [];
+    for (let i = hi + 1; i < rows.length; i++) {
+      const name = String(rows[i][0] || '').trim(); if (!name) break;
+      const days = {}; cols.forEach(([ci, d]) => { const v = String(rows[i][ci] ?? '').trim(); if (v) days[d] = v; });
+      people.push({ name, short: si >= 0 ? String(rows[i][si] || '').trim() : '', days });
+    }
+    if (!people.length) continue;
+    const title = rows.slice(0, hi).flat().map(String).join(' ');
+    const tm = title.match(/(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{4})/i);
+    let id;
+    if (tm) id = `${tm[2]}-${pad(MONTHS_EN.findIndex(x => tm[1].toLowerCase().startsWith(x.toLowerCase())) + 1)}`;
+    else { const cnt = {}; cols.forEach(([, d]) => { cnt[d.slice(0, 7)] = (cnt[d.slice(0, 7)] || 0) + 1; }); id = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0][0]; }
+    const staff = S.users.filter(u => u.id !== OWNER_UID);
+    people.forEach(pp => {
+      const keys = [normName(pp.name), normName(pp.short)].filter(Boolean);
+      const hit = staff.filter(u => keys.includes(normName(u.name)) || (u.sheetName && keys.includes(normName(u.sheetName))));
+      pp.uid = hit.length === 1 ? hit[0].id : null;
+    });
+    return { id, sheet, fileName, from: cols[0][1], to: cols[cols.length - 1][1], people };
+  }
+  return { error: 'No roster found. The sheet needs a "Name" column and one column per date.' };
+}
+async function loadRoster(file) {
+  if (!file) return;
+  try { ROSTER_DRAFT = parseRoster(file.name, FB.readBook(new Uint8Array(await file.arrayBuffer()))); }
+  catch (e) { console.error(e); ROSTER_DRAFT = null; toast('Could not read that file. Save it as .xlsx and try again.', 'error'); return render(); }
+  if (ROSTER_DRAFT.error) { toast(ROSTER_DRAFT.error, 'error'); ROSTER_DRAFT = null; }
+  render();
+}
+function rosterCount(pp, month) {
+  let work = 0, off = 0, leave = 0;
+  Object.entries(pp.days).forEach(([d, c]) => { if (!d.startsWith(month)) return; if (isShift(c)) work++; else if (isOffCode(c)) off++; else leave++; });
+  return { work, off, leave };
+}
+function rosterTable(r, editable) {
+  const [y, mo] = r.id.split('-'); const label = `${MONTHS_EN[+mo - 1]} ${y}`;
+  const staff = S.users.filter(u => u.id !== OWNER_UID);
+  const used = new Set(r.people.map(pp => pp.uid).filter(Boolean));
+  const body = r.people.map((pp, i) => { const n = rosterCount(pp, r.id);
+    const who = editable ? `<select data-change="roster-match" data-i="${i}" class="${SELECT_SM} ${pp.uid ? '' : 'border-amber-400 text-amber-700 dark:text-amber-300'}"><option value="">— Not on the portal —</option>${staff.map(u => `<option value="${esc(u.id)}" ${pp.uid === u.id ? 'selected' : ''} ${pp.uid !== u.id && used.has(u.id) ? 'disabled' : ''}>${esc(u.name)}</option>`).join('')}</select>`
+      : pp.uid ? esc(memberById(pp.uid)?.name || (S.users.find(u => u.id === pp.uid) || {}).name || 'Removed user') : badge('amber', 'Not matched');
+    return `<tr class="${pp.uid ? '' : 'bg-amber-50/60 dark:bg-amber-950/20'}"><td class="${TD} font-medium">${esc(pp.name)}${pp.short ? ` <span class="text-xs text-slate-400">${esc(pp.short)}</span>` : ''}</td><td class="${TD}">${who}</td>
+      <td class="${TD} tabnum font-semibold">${n.work}</td><td class="${TD} tabnum font-bold">${nf0.format(n.work * S.settings.dailyProductivityTarget)}</td><td class="${TD} tabnum">${n.off}</td><td class="${TD} tabnum">${n.leave}</td></tr>`; }).join('');
+  const other = new Set(); r.people.forEach(pp => Object.keys(pp.days).forEach(d => { if (!d.startsWith(r.id)) other.add(d.slice(0, 7)); }));
+  return `<div class="overflow-x-auto thin-scroll"><table class="min-w-full text-sm"><thead class="${THEAD}"><tr>${['Name in roster', 'Portal user', `Shift days (${label})`, 'Required cases', 'Off', 'Leave / other'].map(h => `<th class="${TH}">${h}</th>`).join('')}</tr></thead>
+    <tbody class="divide-y divide-slate-100 dark:divide-slate-800">${body}</tbody></table></div>
+    ${other.size ? `<p class="px-5 py-3 text-xs text-slate-500 dark:text-slate-400 border-t border-slate-100 dark:border-slate-800">The roster also covers ${fmtDate(r.from)} – ${fmtDate(r.to)}: days outside ${label} are saved too and count in their own month.</p>` : ''}`;
+}
+function viewRoster() {
+  const draft = ROSTER_DRAFT;
+  const unmatched = draft ? draft.people.filter(pp => !pp.uid).length : 0;
+  const up = draft ? `<div class="${CARD} overflow-hidden mb-6">
+      <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+        <div><h2 class="font-semibold">${esc(draft.fileName)} · ${MONTHS_EN[+draft.id.slice(5) - 1]} ${draft.id.slice(0, 4)}</h2>
+          <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">${draft.people.length} people · ${fmtDate(draft.from)} – ${fmtDate(draft.to)} · Required cases = shift days × ${S.settings.dailyProductivityTarget}${unmatched ? ` · <b class="text-amber-700 dark:text-amber-300">${unmatched} not matched: pick the portal user, or leave them out</b>` : ''}</p></div>
+        <div class="flex gap-2"><button type="button" data-action="roster-cancel" class="${BTN_O}">Cancel</button><button type="button" id="roster-save" data-action="roster-save" class="${BTN_P}">${ic('check')}Save roster</button></div>
+      </div>${ROSTERS.some(x => x.id === draft.id) ? `<p class="px-5 py-2 text-xs font-semibold text-amber-800 bg-amber-50 dark:bg-amber-950/30 dark:text-amber-300">A roster for this month is already saved. Saving replaces it.</p>` : ''}
+      ${rosterTable(draft, true)}</div>`
+    : `<label data-drop="roster" class="mb-6 flex flex-col items-center justify-center gap-1.5 p-8 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-brandteal hover:bg-brandteal/5 cursor-pointer text-center transition ${CARD}">
+        <span class="w-11 h-11 rounded-full bg-brandteal/10 text-brandteal flex items-center justify-center">${ic('calendar', 'w-5 h-5')}</span>
+        <span class="font-semibold text-navy dark:text-white">Drop the month's shift roster here</span>
+        <span class="text-xs text-slate-500 dark:text-slate-400">or <u class="text-brandteal font-semibold">choose a file</u> · Excel · a "Name" column and one column per date</span>
+        <span class="text-xs text-slate-500 dark:text-slate-400 max-w-xl">A shift time (10:00 AM, 2:00 PM…) is a working day of ${S.settings.dailyProductivityTarget} cases. OFF, leave and anything else is not.</span>
+        <input id="roster-file" type="file" accept=".xlsx,.xls" class="sr-only" data-change="roster-file"></label>`;
+  const saved = ROSTERS.slice().reverse().map(ro => `<details class="${CARD} overflow-hidden mb-3">
+      <summary class="px-5 py-4 cursor-pointer flex flex-wrap items-center gap-3"><span class="font-semibold">${MONTHS_EN[+ro.id.slice(5) - 1]} ${ro.id.slice(0, 4)}</span>
+        <span class="text-xs text-slate-500">${esc(ro.fileName || '')} · ${(ro.people || []).length} people${(ro.people || []).some(pp => !pp.uid) ? ` · ${(ro.people || []).filter(pp => !pp.uid).length} not matched` : ''}</span>
+        <button type="button" data-action="roster-delete" data-id="${esc(ro.id)}" class="ms-auto text-xs font-semibold text-slate-500 hover:text-rose-600">Delete</button></summary>
+      ${rosterTable({ ...ro, people: ro.people || [] }, false)}</details>`).join('');
+  return `${pageHeader('Roster', 'Upload the shift roster every month. Each officer’s required cases for the month = shift days × the daily target.')}
+    ${up}
+    <h2 class="font-semibold mb-3">Saved rosters</h2>${saved || `<p class="text-sm text-slate-500">No roster yet. Until one is uploaded for a month, the target comes from the days each officer logs.</p>`}`;
 }
 function viewAnalytics() {
   const y = S.ui.year, from = `${y}-01-01`, to = `${y}-12-31`;
@@ -1483,6 +1633,7 @@ function viewDashboard() {
   return `
   ${pageHeader(isReviewer() ? 'Scorecard' : 'My scorecard', `${esc(mem?.name || '')} · ${periodLabel()}`, memberPicker())}
   ${S.ui.mode === 'day' ? `<div class="mb-4 p-3 rounded-lg bg-accent/10 border border-accent/20 text-sm text-slate-700 dark:text-slate-200 flex items-center gap-2">${ic('info', 'w-4 h-4 text-accent')}Daily view: Savings, SMO and Learning targets are the monthly targets divided by the working days.</div>` : ''}
+  ${S.ui.mode === 'day' ? '' : rosterStrip(id)}
   <div class="grid xl:grid-cols-5 gap-4 mb-4">
     <div class="${CARD} p-5 xl:col-span-3 flex flex-col sm:flex-row gap-6 items-center sm:items-stretch min-w-0">
       <div class="flex flex-col items-center justify-center shrink-0">
@@ -1870,6 +2021,7 @@ const LOGS = {
       { h: 'Achievement %', r: r => { const tg = dayTarget(r), c0 = casesOf(r); return tg ? `<span class="tabnum font-semibold ${STATUS[statusOf(c0 / tg)].text}">${fmtPct(c0 / tg)}</span>` : '<span class="text-slate-300">—</span>'; } },
       { h: 'Notes', r: r => `<span class="text-slate-500">${esc(r.notes)}</span>` },
     ],
+    top: (id) => rosterStrip(id),
     summary: (c) => [badge(statusOf(c.kpi.productivity.pct), `${t('Productivity')} ${fmtPct(c.kpi.productivity.pct, 1)}`), badge(c.unplanned ? 'amber' : 'green', `${c.unplanned} ${t('Unplanned')}`),
       ...(c.dec.sheets ? [badge('green', `Approved ${nf0.format(c.dec.approved)}`), badge('amber', `Pended ${nf0.format(c.dec.pended)}`), badge('red', `Denied ${nf0.format(c.dec.denied)}`)] : [])],
   },
@@ -2529,6 +2681,21 @@ document.addEventListener('click', (e) => {
     case 'drawer-close': S.ui.drawer = false; render(); break;
     case 'inspect': S.ui.activeMember = el.dataset.id; goTab(el.dataset.goto || 'dashboard'); if (S.ui.tab === 'dashboard' && !el.dataset.goto) S.ui.sub = { ...(S.ui.sub || {}), dashboard: 'month' }; save(); render(); window.scrollTo({ top: 0 }); break;
     case 'set-month': setPeriod(S.ui.year, +el.dataset.m, S.ui.day, 'month'); break;
+    case 'roster-cancel': ROSTER_DRAFT = null; render(); break;
+    case 'roster-save': {
+      const dr = ROSTER_DRAFT; if (!dr) break; el.disabled = true;
+      const data = { fileName: dr.fileName, from: dr.from, to: dr.to, by: S.meId, at: Date.now(), people: dr.people.map(pp => ({ name: pp.name, short: pp.short, uid: pp.uid || null, days: pp.days })) };
+      FB.saveRoster(dr.id, data).then(() => { setRosters(ROSTERS.filter(x => x.id !== dr.id).concat({ id: dr.id, ...data })); ROSTER_DRAFT = null; toast(`Roster saved for ${MONTHS_EN[+dr.id.slice(5) - 1]} ${dr.id.slice(0, 4)}`, 'success'); render(); })
+        .catch(e => { el.disabled = false; toast(errText(e), 'error'); });
+      break;
+    }
+    case 'roster-delete': {
+      e.preventDefault();
+      if (el.dataset.armed !== '1') { el.dataset.armed = '1'; el.textContent = 'Click again to delete'; break; }
+      const id = el.dataset.id;
+      FB.deleteRoster(id).then(() => { setRosters(ROSTERS.filter(x => x.id !== id)); toast('Roster deleted', 'success'); render(); }).catch(e => toast(errText(e), 'error'));
+      break;
+    }
     case 'export-year': { const k = S.ui.ctyScope; S.ui.ctyScope = 'year'; exportCountries(); S.ui.ctyScope = k; break; }
     case 'set-day': setPeriod(S.ui.year, S.ui.month, +el.dataset.d, 'day'); break;
     case 'period-mode': setPeriod(S.ui.year, S.ui.month, S.ui.day, el.dataset.mode); break;
@@ -2739,13 +2906,15 @@ async function saveSheetDays(sheet, form, btn) {
 
 ['dragenter', 'dragover'].forEach(ev => document.addEventListener(ev, (e) => { const z = e.target.closest && e.target.closest('[data-drop]'); if (!z) return; e.preventDefault(); z.classList.add('drop-on'); }));
 document.addEventListener('dragleave', (e) => { const z = e.target.closest && e.target.closest('[data-drop]'); if (z && !z.contains(e.relatedTarget)) z.classList.remove('drop-on'); });
-document.addEventListener('drop', (e) => { const z = e.target.closest && e.target.closest('[data-drop]'); if (!z) return; e.preventDefault(); z.classList.remove('drop-on'); const f = e.dataTransfer && e.dataTransfer.files[0]; if (f) loadDaySheet(f); });
+document.addEventListener('drop', (e) => { const z = e.target.closest && e.target.closest('[data-drop]'); if (!z) return; e.preventDefault(); z.classList.remove('drop-on'); const f = e.dataTransfer && e.dataTransfer.files[0]; if (f) (z.dataset.drop === 'roster' ? loadRoster(f) : loadDaySheet(f)); });
 document.addEventListener('change', (e) => {
   const el = e.target;
   const ch = el.dataset.change;
   if (ch === 'dup-type') { S.ui.dupType = el.value; save(); render(); return; }
   if (ch === 'dup-scope') { S.ui.dupScope = el.value; save(); render(); return; }
   if (ch === 'appr-who') { S.ui.apprWho = el.value; render(); return; }
+  if (ch === 'roster-file') { loadRoster(el.files && el.files[0]); return; }
+  if (ch === 'roster-match') { if (ROSTER_DRAFT) { ROSTER_DRAFT.people[+el.dataset.i].uid = el.value || null; render(); } return; }
   if (ch === 'claim-split') { saveSplit(el.dataset.key, el.value); return; }
   if (ch === 'claims-file') { loadDaySheet(el.files && el.files[0]); return; }
   if (el.id === 'f-dayType' && el.closest('form[data-log="productivity"]')) { PROD_DAY_TYPE = el.value; renderKeepForm(); return; }

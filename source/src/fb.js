@@ -76,7 +76,9 @@ const FB = {
     // Team Leader decisions on claims logged by two or more users (who the claim counts for).
     const sq = reviewer ? collection(db, 'claimSplits') : query(collection(db, 'claimSplits'), where('uids', 'array-contains', profile.id));
     const splits = await getDocs(sq).then(q => q.docs.map(d => ({ id: d.id, ...d.data() }))).catch(() => []);
-    return { users, team, entries, splits, settings: st.exists() ? st.data() : null };
+    // Monthly shift rosters uploaded by a Team Leader (who works which day).
+    const rosters = await getDocs(collection(db, 'rosters')).then(q => q.docs.map(d => ({ id: d.id, ...d.data() }))).catch(() => []);
+    return { users, team, entries, splits, rosters, settings: st.exists() ? st.data() : null };
   },
 
   // A Productivity day is stored as "<uid>_<date>", so the database holds at most one per user and date.
@@ -87,6 +89,8 @@ const FB = {
   setEntry(id, data) { return setDoc(doc(db, 'entries', id), data); },
   updateEntry(id, patch) { return updateDoc(doc(db, 'entries', id), patch); },
   deleteEntry(id) { return deleteDoc(doc(db, 'entries', id)); },
+  saveRoster(id, data) { return setDoc(doc(db, 'rosters', id), data); },
+  deleteRoster(id) { return deleteDoc(doc(db, 'rosters', id)); },
   setSplit(id, data) { return setDoc(doc(db, 'claimSplits', id), data); },
   deleteSplit(id) { return deleteDoc(doc(db, 'claimSplits', id)); },
   saveSettings(s) { return setDoc(doc(db, 'settings', 'global'), s); },
@@ -126,6 +130,12 @@ const FB = {
   },
 
   // Reads the first sheet of an Excel or CSV file into an array of rows (arrays of cell text).
+  // Every sheet of a workbook, as rows of raw values (dates stay Excel serial numbers).
+  readBook(buffer) {
+    const wb = readWorkbook(buffer, { type: 'array' });
+    return wb.SheetNames.map(name => ({ sheet: name, rows: xlsxUtils.sheet_to_json(wb.Sheets[name], { header: 1, blankrows: true, defval: '', raw: true })
+      .map(r => r.map(v => typeof v === 'string' ? v.trim() : v)) }));
+  },
   readSheet(buffer) {
     const wb = readWorkbook(buffer, { type: 'array' });
     for (const name of wb.SheetNames) {

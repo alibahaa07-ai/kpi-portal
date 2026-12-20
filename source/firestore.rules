@@ -51,6 +51,12 @@ service cloud.firestore {
       allow write: if isLeader();
     }
 
+    // Monthly shift roster (one per month), uploaded by a Team Leader. Everyone can read it.
+    match /rosters/{id} {
+      allow read: if isMember();
+      allow write: if isLeader();
+    }
+
     match /settings/{id} {
       allow read: if isMember();
       allow write: if isLeader();
