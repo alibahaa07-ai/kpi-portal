@@ -515,6 +515,7 @@ const ICONS = {
   alert: '<path d="M10.3 3.9L1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4M12 17h.01"/>',
   monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
   sliders: '<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>',
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>',
   download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   trash: '<path d="M3 6h18M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/>',
@@ -628,29 +629,32 @@ function viewSignIn() {
           <button data-action="toggle-theme" class="inline-flex items-center justify-center w-9 h-9 rounded-lg bg-white/10 hover:bg-white/20 transition" aria-label="${t(dark ? 'Light mode' : 'Dark mode')}">${ic(dark ? 'sun' : 'moon')}</button>
         </div>
       </div>
-      <div class="relative flex-1 flex flex-col justify-center py-10 lg:py-0 max-w-xl">
-        <span class="inline-flex self-start items-center gap-2 px-3 py-1 rounded-full bg-white/10 border border-white/15 text-xs font-semibold tracking-wide text-teal-100">${ic('shield', 'w-3.5 h-3.5')}${t('Internal Operations & Performance Suite')}</span>
-        <h1 class="mt-5 text-3xl sm:text-4xl xl:text-5xl font-bold leading-tight">${t('NEXtCARE Performance & KPI Scorecard Portal')}</h1>
-        <p class="mt-4 text-white/70 text-base leading-relaxed">${t('One workspace for daily productivity, savings, SMO, quality disputes and follow-ups, rolled up into a weighted monthly scorecard.')}</p>
-        <div class="mt-8 grid sm:grid-cols-2 gap-4">
-          <div class="rounded-xl bg-white/[0.07] border border-white/10 p-4 backdrop-blur-sm">
-            <div class="w-9 h-9 rounded-lg bg-brandteal flex items-center justify-center mb-3">${ic('zap')}</div>
-            <h3 class="font-semibold">${t('Automated KPI Engine')}</h3>
-            <p class="mt-1 text-sm text-white/65">${t('Weighted, prorated monthly scores across 7 KPIs with live status thresholds.')}</p>
-          </div>
-          <div class="rounded-xl bg-white/[0.07] border border-white/10 p-4 backdrop-blur-sm">
-            <div class="w-9 h-9 rounded-lg bg-accent flex items-center justify-center mb-3">${ic('coins')}</div>
-            <h3 class="font-semibold">${t('Multi-Country FX Savings')}</h3>
-            <p class="mt-1 text-sm text-white/65">${t('Savings logged in local currency and converted to AED automatically.')}</p>
-          </div>
-        </div>
+      <div class="relative my-auto py-10 max-w-lg">
+        <p class="text-xs font-semibold uppercase tracking-[0.18em] text-teal-200/90">Performance &amp; KPI Scorecard</p>
+        <h1 class="mt-4 text-3xl sm:text-4xl font-bold leading-[1.15] tracking-tight [text-wrap:balance]">Your daily work, turned into a clear monthly score.</h1>
+        <p class="mt-4 text-white/70 leading-relaxed">Upload your daily claims sheet and the portal does the counting for you.</p>
+        <ol class="mt-9 hidden sm:block">
+          ${[['upload', 'Upload your daily sheet', 'Cases, decisions, savings and SMO are read from it.'],
+             ['check', 'Your senior approves', 'Each day is reviewed before it counts.'],
+             ['trend', 'Follow your score', 'Monthly KPIs, savings target and trend in one place.']].map(([icon, title, body], i, all) => `
+          <li class="relative flex gap-4 ${i < all.length - 1 ? 'pb-6' : ''}">
+            ${i < all.length - 1 ? '<span class="absolute start-[19px] top-10 bottom-0 w-px bg-white/15" aria-hidden="true"></span>' : ''}
+            <span class="relative shrink-0 w-10 h-10 rounded-xl bg-white/10 border border-white/15 text-teal-200 flex items-center justify-center">${ic(icon, 'w-[18px] h-[18px]')}</span>
+            <div class="pt-0.5"><p class="font-semibold">${title}</p><p class="mt-0.5 text-sm text-white/60">${body}</p></div>
+          </li>`).join('')}
+        </ol>
       </div>
-      <p class="relative text-xs text-white/50">${t('Internal Employee Tool • Authorized NEXtCARE Personnel Only • © 2027 NEXtCARE')}</p>
+      <div class="relative pt-5 border-t border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <span class="w-9 h-9 rounded-full bg-brandteal flex items-center justify-center text-xs font-bold tracking-wide">AB</span>
+          <div class="leading-tight"><p class="text-[11px] uppercase tracking-wider text-white/45">Designed &amp; developed by</p><p class="text-sm font-semibold text-white/90">Dr. Ali Bahaa Abou El-Sebaa</p></div>
+        </div>
+        <p class="text-xs text-white/45">Internal tool · NEXtCARE staff only · © ${new Date().getFullYear()}</p>
+      </div>
     </section>
 
     <section class="flex items-center justify-center px-6 py-12 sm:px-10 bg-white dark:bg-slate-900">
       <form data-form="signin" class="w-full max-w-md" novalidate>
-        <div class="mb-8">${logo('text-3xl')}</div>
         <h2 class="text-2xl font-bold text-slate-900 dark:text-slate-100">${t('Welcome back')}</h2>
         <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">${t('Sign in with the email and password your team leader gave you.')}</p>
         <div class="mt-8 space-y-5">
