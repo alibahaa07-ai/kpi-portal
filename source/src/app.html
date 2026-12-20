@@ -735,6 +735,7 @@ const NAV = [
   { group: 'Performance & Summary', items: [
     { id: 'team', label: 'Team Leader Sheet', icon: 'users', reviewerOnly: true },
     { id: 'approvals', label: 'Approvals', icon: 'check', reviewerOnly: true },
+    { id: 'duplicates', label: 'Duplicate Claims', icon: 'alert', leaderOnly: true },
     { id: 'dashboard', label: 'Dashboard', icon: 'grid' },
     { id: 'monthly', label: 'Monthly Overview', icon: 'calendar' },
   ] },
@@ -765,6 +766,7 @@ function sidebarNav() {
             let b = '';
             if (i.id === 'team') b = `<span class="ms-auto text-[11px] font-semibold px-1.5 py-0.5 rounded-md ${active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}">${S.team.length}</span>`;
             if (i.id === 'approvals') { const n = pendingAll().length; b = n ? `<span class="ms-auto text-[11px] font-semibold px-1.5 py-0.5 rounded-md ${active ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'}">${n}</span>` : ''; }
+            if (i.id === 'duplicates' && DUP.key && !DUP.loading && DUP.groups.length) b = `<span class="ms-auto text-[11px] font-semibold px-1.5 py-0.5 rounded-md ${active ? 'bg-white/20 text-white' : 'bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300'}">${DUP.groups.length}</span>`;
             if (i.id === 'dashboard') b = `<span class="ms-auto text-[11px] font-semibold px-1.5 py-0.5 rounded-md ${STATUS[statusOf(score)].badge}">${fmtPct(score)}</span>`;
             return `<li><button data-action="nav" data-tab="${i.id}" class="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${active ? 'bg-navy text-white shadow-sm dark:bg-navy-light' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'}" ${active ? 'aria-current="page"' : ''}>
               <span class="${active ? 'text-white' : 'text-brandteal'}">${ic(i.icon)}</span><span class="truncate text-start">${t(i.label)}</span>${b}</button></li>`;
@@ -829,7 +831,7 @@ function viewShell() {
 }
 
 function viewTab() {
-  if (isReviewer() && !S.team.length && !['team', 'settings', 'approvals'].includes(S.ui.tab)) {
+  if (isReviewer() && !S.team.length && !['team', 'settings', 'approvals', 'duplicates'].includes(S.ui.tab)) {
     return `<div class="${CARD} p-10 text-center max-w-lg mx-auto mt-10"><span class="mx-auto w-12 h-12 rounded-full bg-brandteal/10 text-brandteal flex items-center justify-center">${ic('users', 'w-6 h-6')}</span>
       <p class="mt-4 font-semibold">${t('Add your first team member to start.')}</p>${isLeader() ? `<button data-action="add-member" class="${BTN_T} mt-4">${t('+ Add Team Member')}</button>` : ''}</div>`;
   }
@@ -839,6 +841,7 @@ function viewTab() {
     case 'dashboard': return viewDashboard();
     case 'monthly': return viewMonthly();
     case 'settings': return isLeader() ? viewSettings() : viewDashboard();
+    case 'duplicates': return isLeader() ? viewDuplicates() : viewDashboard();
     default: return LOGS[S.ui.tab] ? viewLog(S.ui.tab) : viewDashboard();
   }
 }
@@ -1665,6 +1668,100 @@ function roleCell(mem) {
   if (!canManage(mem)) return `<span class="text-xs font-semibold text-slate-600 dark:text-slate-300">${mem.id === OWNER_UID ? 'Owner' : roleLabel(mem.role)}</span>`;
   return `<select data-change="role" data-id="${mem.id}" aria-label="Role for ${esc(mem.name)}" class="h-8 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-semibold">${assignableRoles().map(([v, l]) => `<option value="${v}" ${mem.role === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
 }
+/* ============================================================
+   DUPLICATE CLAIMS — Owner and Team Leaders only
+   The same claim (ASOP #) in the daily sheets of two or more users.
+   ============================================================ */
+let DUP = { key: null, loading: false, error: '', groups: [], sheets: 0 };
+const DUP_SCOPES = [['period', 'Selected period'], ['3m', 'Last 3 months'], ['year', 'Whole year']];
+function dupRange() {
+  const y = S.ui.year, m = S.ui.month, sc = S.ui.dupScope || 'period';
+  const ym = (yy, mm) => `${yy}-${pad(mm + 1)}`;
+  if (sc === 'year') return [`${y}-01-01`, `${y}-12-31`, `${y}`];
+  if (sc === '3m') { const s = new Date(y, m - 2, 1); return [`${ym(s.getFullYear(), s.getMonth())}-01`, `${ym(y, m)}-31`, `${MONTHS_EN[s.getMonth()].slice(0, 3)} ${s.getFullYear()} – ${MONTHS_EN[m].slice(0, 3)} ${y}`]; }
+  if (S.ui.mode === 'day') { const d = `${ym(y, m)}-${pad(S.ui.day)}`; return [d, d, periodLabel()]; }
+  return [`${ym(y, m)}-01`, `${ym(y, m)}-31`, periodLabel()];
+}
+const claimKey = (v) => { const k = String(v ?? '').toUpperCase().replace(/\s+/g, ''); return /[A-Z0-9]{3,}/.test(k) && !/^(N\/?A|NA|NONE|NIL|TBD)$/.test(k) ? k : ''; };
+async function loadDuplicates(key, from, to) {
+  DUP = { key, loading: true, error: '', groups: [], sheets: 0 };
+  try {
+    const sheets = await FB.listSheets(from, to);
+    if (DUP.key !== key) return;
+    const map = new Map();
+    sheets.forEach(sh => {
+      const head = sh.head || [];
+      const ci = head.findIndex(h => /asop|claim/i.test(h)); if (ci < 0) return;
+      const di = head.findIndex(h => /decision/i.test(h));
+      const seen = new Set();
+      sh.rows.forEach(row => {
+        const k = claimKey(row[ci]); if (!k || seen.has(k)) return; seen.add(k);
+        if (!map.has(k)) map.set(k, []);
+        map.get(k).push({ entryId: sh.id, uid: sh.uid, date: sh.date, decision: di >= 0 ? String(row[di] ?? '') : '', claim: String(row[ci]).trim() });
+      });
+    });
+    const groups = [];
+    map.forEach((hits, k) => {
+      if (new Set(hits.map(h => h.uid)).size < 2) return;
+      hits.sort((a, b) => a.date.localeCompare(b.date));
+      groups.push({ claim: hits[0].claim, key: k, hits, last: hits[hits.length - 1].date });
+    });
+    groups.sort((a, b) => b.last.localeCompare(a.last) || a.key.localeCompare(b.key));
+    DUP = { key, loading: false, error: '', groups, sheets: sheets.length };
+  } catch (e) { if (DUP.key === key) DUP = { key, loading: false, error: errText(e), groups: [], sheets: 0 }; }
+  if (S.ui.tab === 'duplicates') render();
+}
+function viewDuplicates() {
+  const [from, to, label] = dupRange();
+  const key = `${from}|${to}`;
+  if (DUP.key !== key && !DUP.loading) { DUP = { key, loading: true, error: '', groups: [], sheets: 0 }; setTimeout(() => loadDuplicates(key, from, to)); }
+  const nameOf = (uid) => esc((S.users.find(u => u.id === uid) || S.team.find(u => u.id === uid))?.name || 'Removed user');
+  const entryOf = (id) => S.logs.productivity.find(x => x.id === id);
+  const decBadge = (v) => /^approv/i.test(v) ? badge('green', esc(v)) : /^den/i.test(v) ? badge('red', esc(v)) : /^pend/i.test(v) ? badge('amber', esc(v)) : v ? badge('none', esc(v)) : '';
+  const apprBadge = (r) => !r ? '' : r.approval === 'pending' ? badge('amber', 'Waiting approval') : r.approval === 'rejected' ? badge('red', 'Rejected') : '';
+  const scopeSel = `<label class="inline-flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">Compare
+    <select data-change="dup-scope" class="${SELECT_SM} font-semibold">${DUP_SCOPES.map(([v, l]) => `<option value="${v}" ${(S.ui.dupScope || 'period') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+    <button type="button" data-action="dup-refresh" class="${BTN_O} h-9">Refresh</button>`;
+  const head = pageHeader('Duplicate Claims', 'The same claim (ASOP #) found in the daily sheets of two or more users. Visible to the Owner and Team Leaders only.', `<span class="inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-navy/5 dark:bg-white/5 border border-navy/10 dark:border-white/10 text-sm font-semibold text-navy dark:text-slate-200">${ic('calendar', 'w-3.5 h-3.5')}${esc(label)}</span>${scopeSel}`);
+  if (DUP.loading || DUP.key !== key) return head + `<div class="${CARD} p-10 text-center text-slate-500">Checking the daily sheets…</div>`;
+  if (DUP.error) return head + `<div class="${CARD} p-10 text-center text-rose-600">${esc(DUP.error)}</div>`;
+  const G = DUP.groups;
+  // Per user: shared claims, and how many of them someone else had logged on an earlier day.
+  const per = new Map();
+  G.forEach(g => {
+    const first = g.hits[0].date;
+    new Set(g.hits.map(h => h.uid)).forEach(uid => {
+      const p = per.get(uid) || { shared: 0, later: 0 }; p.shared++;
+      if (g.hits.some(h => h.uid === uid && h.date > first) && !g.hits.some(h => h.uid === uid && h.date === first)) p.later++;
+      per.set(uid, p);
+    });
+  });
+  const users = [...per.entries()].sort((a, b) => b[1].later - a[1].later || b[1].shared - a[1].shared);
+  const cards = `<div class="grid sm:grid-cols-3 gap-4 mb-6">
+    ${statCard('alert', 'Claims found under 2+ users', `<span class="${G.length ? 'text-rose-600 dark:text-rose-400' : ''}">${G.length}</span>`, `${DUP.sheets} daily sheets checked`, '', G.length ? 'text-rose-600 bg-rose-100 dark:bg-rose-900/40 dark:text-rose-300' : undefined)}
+    ${statCard('users', 'Users involved', users.length, users.length ? 'See the table below' : 'Nobody shares a claim')}
+    ${statCard('activity', 'Extra cases counted', G.reduce((s, g) => s + g.hits.length - 1, 0), 'Every user after the first one on each claim')}
+  </div>`;
+  if (!G.length) return head + cards + `<div class="${CARD} p-10 text-center"><p class="font-semibold text-emerald-700 dark:text-emerald-300">No claim appears under more than one user in this period.</p><p class="mt-1 text-sm text-slate-500">Only uploaded daily sheets are checked.</p></div>`;
+  const perTable = `<div class="${CARD} overflow-hidden mb-6"><div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800"><h2 class="font-semibold">By user</h2>
+    <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">"Logged after another user" counts claims that another user had already logged on an earlier day.</p></div>
+    <div class="overflow-x-auto thin-scroll"><table class="min-w-full text-sm"><thead class="${THEAD}"><tr><th class="${TH}">User</th><th class="${TH}">Shared claims</th><th class="${TH}">Logged after another user</th></tr></thead>
+    <tbody class="divide-y divide-slate-100 dark:divide-slate-800">${users.map(([uid, p]) => `<tr><td class="${TD} font-medium">${nameOf(uid)}</td><td class="${TD} tabnum">${p.shared}</td><td class="${TD} tabnum ${p.later ? 'text-rose-600 dark:text-rose-400 font-semibold' : ''}">${p.later}</td></tr>`).join('')}</tbody></table></div></div>`;
+  const rows = G.map(g => `<tr data-q="${esc(g.key.toLowerCase() + ' ' + g.hits.map(h => nameOf(h.uid)).join(' ').toLowerCase())}" class="align-top">
+      <td class="${TD} font-semibold tabnum">${esc(g.claim)}</td>
+      <td class="${TD}"><div class="space-y-1.5">${g.hits.map((h, i) => `<div class="flex flex-wrap items-center gap-2">
+        <span class="w-5 text-xs text-slate-400 tabnum">${i + 1}.</span><span class="font-medium">${nameOf(h.uid)}</span>
+        <span class="text-slate-500 text-xs">${fmtDate(h.date)} ${h.date.slice(0, 4)}</span>${decBadge(h.decision)}${apprBadge(entryOf(h.entryId))}
+        <button type="button" data-action="dup-sheet" data-id="${esc(h.entryId)}" data-uid="${esc(h.uid)}" data-date="${esc(h.date)}" data-claim="${esc(h.claim)}" class="text-xs font-semibold text-brandteal hover:underline">Open sheet</button></div>`).join('')}</div></td>
+      <td class="${TD} tabnum">${new Set(g.hits.map(h => h.uid)).size}</td></tr>`).join('');
+  return head + cards + perTable + `<div class="${CARD} overflow-hidden">
+    <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3"><div><h2 class="font-semibold">Claims</h2>
+      <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Oldest first under each claim. A claim can be worked twice for a real reason (for example a pended case picked up later): check the sheets before acting.</p></div>
+      <input data-input="dup-q" class="${INPUT} h-9 w-60" placeholder="Search claim or user…" aria-label="Search claims"></div>
+    <div class="overflow-x-auto thin-scroll"><table class="min-w-full text-sm"><thead class="${THEAD}"><tr><th class="${TH}">Claim (ASOP #)</th><th class="${TH}">Logged by</th><th class="${TH}">Users</th></tr></thead>
+    <tbody id="dup-body" class="divide-y divide-slate-100 dark:divide-slate-800">${rows}</tbody></table></div></div>`;
+}
+
 function viewApprovals() {
   const items = pendingAll().filter(({ r }) => !S.ui.apprWho || r.memberId === S.ui.apprWho);
   const who = (id) => (S.users.find(u => u.id === id) || S.team.find(u => u.id === id) || { name: 'Unknown' });
@@ -1846,6 +1943,14 @@ document.addEventListener('click', (e) => {
     }
     case 'claims-clear': DAY_SHEET = null; renderKeepForm(); break;
     case 'export-savings': exportSavings(el.dataset.scope); break;
+    case 'dup-refresh': DUP.key = null; render(); break;
+    case 'dup-sheet': {
+      const d = el.dataset;
+      const r = S.logs.productivity.find(x => x.id === d.id) || { id: d.id, memberId: d.uid, date: d.date, cases: '—', fileClaims: '—', fileDecisions: {} };
+      const claim = d.claim;
+      openDaySheet(r).then(() => { const q = $('#sheet-q'); if (q) { q.value = claim; q.dispatchEvent(new Event('input', { bubbles: true })); } });
+      break;
+    }
     case 'view-sheet': { const r = S.logs.productivity.find(x => x.id === el.dataset.id); if (r) openDaySheet(r); break; }
     case 'sheet-download': {
       if (!OPEN_SHEET) break;
@@ -1891,7 +1996,7 @@ document.addEventListener('click', (e) => {
         .catch(e => { el.disabled = false; toast(errText(e), 'error'); });
       break;
     }
-    case 'nav': S.ui.tab = el.dataset.tab; S.ui.drawer = false; save(); render(); window.scrollTo({ top: 0 }); break;
+    case 'nav': if (el.dataset.tab === 'duplicates') DUP.key = null; S.ui.tab = el.dataset.tab; S.ui.drawer = false; save(); render(); window.scrollTo({ top: 0 }); break;
     case 'drawer-open': S.ui.drawer = true; render(); break;
     case 'drawer-close': S.ui.drawer = false; render(); break;
     case 'inspect': S.ui.activeMember = el.dataset.id; S.ui.tab = el.dataset.goto || 'dashboard'; save(); render(); window.scrollTo({ top: 0 }); break;
@@ -2081,6 +2186,7 @@ async function saveSheetDays(sheet, form, btn) {
 document.addEventListener('change', (e) => {
   const el = e.target;
   const ch = el.dataset.change;
+  if (ch === 'dup-scope') { S.ui.dupScope = el.value; save(); render(); return; }
   if (ch === 'appr-who') { S.ui.apprWho = el.value; render(); return; }
   if (ch === 'claims-file') { loadDaySheet(el.files && el.files[0]); return; }
   if (el.id === 'f-dayType' && el.closest('form[data-log="productivity"]')) { PROD_DAY_TYPE = el.value; renderKeepForm(); return; }
@@ -2135,6 +2241,10 @@ document.addEventListener('input', (e) => {
     document.querySelectorAll('tr[data-name]').forEach(tr => { tr.style.display = !q || tr.dataset.name.includes(q) ? '' : 'none'; });
   }
   if (el.id === 'f-amount' || el.id === 'f-country') updatePreview();
+  if (el.dataset.input === 'dup-q') {
+    const q = el.value.trim().toLowerCase();
+    document.querySelectorAll('#dup-body tr').forEach(tr => { tr.style.display = !q || tr.dataset.q.includes(q) ? '' : 'none'; });
+  }
   if (el.dataset.input === 'sheet-q') {
     const q = el.value.trim().toLowerCase();
     document.querySelectorAll('#sheet-body tr').forEach(tr => { tr.style.display = !q || tr.dataset.q.includes(q) ? '' : 'none'; });
@@ -2171,7 +2281,7 @@ function boot() {
   let firstAuth = true;
   FB.onAuth(user => {
     const fresh = !firstAuth; firstAuth = false;
-    if (!user) { $('#toasts').innerHTML = ''; DAY_SHEET = null; PROD_DAY_TYPE = 'Work'; SESSION = null; CURRENT_USER = null; S.team = []; S.logs = emptyLogs(); PHASE = 'signin'; render(); return; }
+    if (!user) { $('#toasts').innerHTML = ''; DAY_SHEET = null; PROD_DAY_TYPE = 'Work'; DUP = { key: null, loading: false, error: '', groups: [], sheets: 0 }; SESSION = null; CURRENT_USER = null; S.team = []; S.logs = emptyLogs(); PHASE = 'signin'; render(); return; }
     startSession(user, fresh);
   });
 }

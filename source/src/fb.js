@@ -154,6 +154,11 @@ const FB = {
     const d = s.data();
     return { ...d, rows: (d.rows || []).map(r => r.v || []) };
   },
+  // Daily sheets between two dates (Owner and Team Leaders use it to find claims logged by two users).
+  async listSheets(from, to) {
+    const snap = await getDocs(query(collection(db, 'sheets'), where('date', '>=', from), where('date', '<=', to)));
+    return snap.docs.map(s => { const d = s.data(); return { id: s.id, ...d, rows: (d.rows || []).map(r => r.v || []) }; });
+  },
   async deleteDay(id, savingIds) {
     const b = writeBatch(db);
     savingIds.forEach(x => b.delete(doc(db, 'entries', x)));
