@@ -33,6 +33,7 @@ const SESSION_KEY = 'nextcare-kpi-session-v1';
 const DEFAULT_SETTINGS = {
   year: 2027,
   dailyProductivityTarget: 55,
+  casesPerDownHour: 6,
   halfDayFactor: 0.5,
   monthlySavingsTarget: 400000,
   monthlySmoTarget: 6,
@@ -387,6 +388,7 @@ async function reloadData(profile) {
   S.settings = d.settings ? { ...clone(DEFAULT_SETTINGS), ...d.settings } : clone(DEFAULT_SETTINGS);
   S.logs = emptyLogs();
   mergeEntries(d.entries);
+  setSplits(d.splits || []);
   S.meId = profile.id;
   if (isReviewer() && !S.team.find(m => m.id === S.ui.activeMember)) S.ui.activeMember = (S.team.find(m => m.id === S.meId) || S.team[0])?.id || null;
   if ((!isReviewer() && ['team', 'approvals'].includes(S.ui.tab)) || (!isLeader() && ['settings', 'analytics', 'duplicates'].includes(S.ui.tab))) S.ui.tab = 'dashboard';
@@ -412,6 +414,18 @@ const workdays = (y, m) => { let n = 0; const last = new Date(y, m + 1, 0).getDa
 const periodLabel = () => S.ui.mode === 'day' ? `${pad(S.ui.day)} ${monthName(S.ui.month)} ${S.ui.year}` : `${monthName(S.ui.month)} ${S.ui.year}`;
 const rowsFor = (log, mid, m, d = null) => S.logs[log].filter(r => r.memberId === mid && inMonth(r, m, d) && counts(r));
 const rowsAll = (log, mid, m, d = null) => S.logs[log].filter(r => r.memberId === mid && inMonth(r, m, d));
+// System downtime (approved IT Incident hours) lowers that day's target; a Team Leader's decision on a
+// claim shared between users can take it off one user's cases.
+const downHours = (mid, date) => S.logs.system.reduce((a, r) => a + (r.memberId === mid && r.date === date && r.type === 'IT Incident' && counts(r) ? (+r.hours || 0) : 0), 0);
+const baseTarget = (r) => S.settings.dailyProductivityTarget * dayFactor(r.dayType);
+const dayTarget = (r) => { const b = baseTarget(r); return b ? Math.max(0, b - (+S.settings.casesPerDownHour || 0) * downHours(r.memberId, r.date)) : 0; };
+let SPLITS = [], SPLIT_CUT = new Map();
+function setSplits(list) {
+  SPLITS = list; SPLIT_CUT = new Map();
+  list.forEach(x => (x.cut || []).forEach(c => { const k = c.uid + '_' + c.date; SPLIT_CUT.set(k, (SPLIT_CUT.get(k) || 0) + 1); }));
+}
+const cutOf = (mid, date) => SPLIT_CUT.get(mid + '_' + date) || 0;
+const casesOf = (r) => Math.max(0, (+r.cases || 0) - cutOf(r.memberId, r.date));
 const dayFactor = (type) => type === 'Work' ? 1 : type === 'Half Day' ? S.settings.halfDayFactor : 0;
 const fxOf = (country) => S.settings.fxRates[country] || S.settings.fxRates['UAE'];
 const toAED = (r) => (+r.amount || 0) * (r.country ? fxOf(r.country).rate : 1);
@@ -448,8 +462,9 @@ function calc(mid, m, d = null) {
   const st = S.settings;
   const per = d == null ? 1 : 1 / workdays(S.ui.year, m);
   const prod = rowsFor('productivity', mid, m, d);
-  const casesDone = sum(prod, r => +r.cases || 0);
-  const targetCases = sum(prod, r => st.dailyProductivityTarget * dayFactor(r.dayType));
+  const casesDone = sum(prod, casesOf);
+  const targetCases = sum(prod, dayTarget);
+  const downH = sum(prod, r => baseTarget(r) ? downHours(r.memberId, r.date) : 0);
   const unplanned = prod.filter(isUnplanned).length;
   const dec = decisionTotals(prod);
   const sav = rowsFor('savings', mid, m, d);
@@ -488,8 +503,8 @@ function calc(mid, m, d = null) {
     leakagePct: casesDone ? leakage / casesDone : null, overdue, underDiscussion, qCount: q.length,
     fuDone, fuMissed, hours,
     itIncidents: sys.filter(r => r.type === 'IT Incident').length,
-    dataChanged: sys.filter(r => r.type === 'Data changed by another user').length,
-    minutesLost: sum(sys, r => +r.minutes || 0),
+    dataChanged: sys.filter(r => r.type === 'Data changed by another user').length + sum(prod, r => +r.fileDataChanged || 0),
+    minutesLost: sum(sys, r => (+r.minutes || 0) + (+r.hours || 0) * 60), downHours: downH,
   };
 }
 function ytd(mid, upto) {
@@ -1080,12 +1095,12 @@ function monthCalendar(id, m) {
     let style = '', cls = 'border border-slate-200 dark:border-slate-700 text-slate-400', tip = `${d} ${MONTH_SHORT(m)}: nothing logged`;
     if (date > today) { cls = 'border border-dashed border-slate-200 dark:border-slate-800 text-slate-300 dark:text-slate-600'; tip = `${d} ${MONTH_SHORT(m)}`; }
     if (r) {
-      const tg = S.settings.dailyProductivityTarget * dayFactor(r.dayType); const a = approvalOf(r);
+      const tg = dayTarget(r); const a = approvalOf(r);
       if (!tg) { cls = 'bg-slate-200 dark:bg-slate-700 text-slate-600 dark:text-slate-300'; tip = `${d} ${MONTH_SHORT(m)}: ${r.dayType}`; }
       else {
-        const p = (+r.cases || 0) / tg; const [bg, fg] = shade(p); style = `background:${bg};color:${fg}`; cls = '';
+        const p = casesOf(r) / tg; const [bg, fg] = shade(p); style = `background:${bg};color:${fg}`; cls = '';
         tip = `${d} ${MONTH_SHORT(m)}: ${r.cases} cases (${Math.round(p * 100)}% of ${tg})${a !== 'approved' ? ` · ${a === 'pending' ? 'waiting approval' : 'rejected'}` : ''}`;
-        if (a === 'approved') { worked++; cases += +r.cases || 0; if (!best || r.cases > best.cases) best = { d, cases: r.cases }; }
+        if (a === 'approved') { worked++; cases += casesOf(r); if (!best || casesOf(r) > best.cases) best = { d, cases: casesOf(r) }; }
       }
       if (a === 'pending') cls += ' outline outline-2 outline-dashed outline-amber-500 outline-offset-[-3px]';
       if (a === 'rejected') cls += ' outline outline-2 outline-rose-500 outline-offset-[-3px]';
@@ -1107,7 +1122,7 @@ function teamDays(members, m) {
   const map = new Map();
   members.forEach(mem => rowsFor('productivity', mem.id, m).forEach(r => {
     const day = +r.date.slice(8, 10); const o = map.get(day) || { day, cases: 0, target: 0, people: 0 };
-    o.cases += +r.cases || 0; o.target += S.settings.dailyProductivityTarget * dayFactor(r.dayType); if (needsFile(r.dayType)) o.people++;
+    o.cases += casesOf(r); o.target += dayTarget(r); if (needsFile(r.dayType)) o.people++;
     map.set(day, o);
   }));
   return [...map.values()].filter(d => d.cases || d.target).sort((a, b) => a.day - b.day);
@@ -1599,13 +1614,14 @@ const cellText = (v) => typeof v === 'number' ? String(+v.toFixed(4)) : String(v
 // Totals for a group of sheet rows (one day).
 function summarizeRows(rows, get) {
   const decisions = {}; const savings = []; const smo = []; const smoSeen = new Set(); const unknownRegions = new Set();
-  const byCountry = {};
+  const byCountry = {}; const dataChanged = [];
   rows.forEach(r => {
     const dec = cellText(get(r, 'decision')) || '(blank)'; decisions[dec] = (decisions[dec] || 0) + 1;
     const reg = cellText(get(r, 'region')); const ck = regionKey(reg) || 'UAE';
     const b = byCountry[ck] || (byCountry[ck] = { total: 0, approved: 0, pended: 0, denied: 0, other: 0, smo: 0, savingsAED: 0 });
     b.total++; b[decKey(dec)]++;
     const note = cellText(get(r, 'comments'));
+    if (/data\s*-?\s*change/i.test(note)) dataChanged.push(cellText(get(r, 'claim')));
     if (/\bSMO\b/i.test(note)) {
       const claim = cellText(get(r, 'claim'));
       if (!smoSeen.has(claim)) { smoSeen.add(claim); b.smo++; smo.push({ claimId: claim, outcome: cellText(get(r, 'decision')), notes: note.slice(0, 300) }); }
@@ -1621,7 +1637,7 @@ function summarizeRows(rows, get) {
   Object.values(byCountry).forEach(b => { b.savingsAED = Math.round(b.savingsAED * 100) / 100; });
   const approved = Object.entries(decisions).filter(([k]) => /^approv/i.test(k)).reduce((a, [, n]) => a + n, 0);
   const savingsAED = savings.reduce((a, x) => a + x.amount * fxOf(x.country).rate, 0);
-  return { total: rows.length, approved, decisions, savings, savingsAED, smo, unknownRegions, byCountry };
+  return { total: rows.length, approved, decisions, savings, savingsAED, smo, unknownRegions, byCountry, dataChanged };
 }
 // Reads the productivity sheet. It may hold one day or many: rows are grouped by their Date,
 // and each date becomes its own Productivity day.
@@ -1728,7 +1744,7 @@ function daySheetBox() {
   const warn = (txt) => `<p class="mt-2 text-xs text-amber-700 dark:text-amber-300">${txt}</p>`;
   const chip = (ok, txt) => `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-semibold ${ok ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300' : 'bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300'}">${ok ? '✓' : '✗'} ${txt}</span>`;
   const fresh = f.days.filter(d => d.status !== 'exists').length;
-  const checks = `<div class="mt-3 flex flex-wrap gap-1.5">${chip(!userProblem, 'Name matches')}${chip(f.days.length > 0, f.days.length === 1 ? 'Date read' : `${f.days.length} dates read`)}${chip(fresh > 0, fresh === f.days.length ? 'Not uploaded before' : `${f.days.length - fresh} already uploaded`)}</div>`;
+  const checks = `<div class="mt-3 flex flex-wrap gap-1.5">${chip(!userProblem, 'Name matches')}${chip(f.days.length > 0, f.days.length === 1 ? 'Date read' : `${f.days.length} dates read`)}${chip(fresh > 0, fresh === f.days.length ? 'Not uploaded before' : `${f.days.length - fresh} already uploaded`)}${f.days.some(d => d.dataChanged.length) ? `<span class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300">${f.days.reduce((a, d) => a + d.dataChanged.length, 0)} data changed by another user</span>` : ''}</div>`;
   const ctyBars = (bc) => { const L = Object.entries(bc || {}).filter(([, b]) => b.total).sort((a, b) => b[1].total - a[1].total); const mx = Math.max(1, ...L.map(([, b]) => b.total));
     return L.length ? `<div class="space-y-1.5">${L.map(([c, b]) => `<div class="grid grid-cols-[6rem_1fr_2.5rem] items-center gap-2 text-xs"><span class="truncate">${esc(c)}</span><div class="h-2 rounded bg-slate-100 dark:bg-slate-800 overflow-hidden"><div class="h-full rounded" style="width:${b.total / mx * 100}%;background:${ctyColor(c)}"></div></div><b class="tabnum text-end">${b.total}</b></div>`).join('')}</div>` : ''; };
   const warnings = `${userProblem ? `<p id="sheet-user-error" role="alert" class="mt-2 p-2.5 rounded-lg border border-rose-200 bg-rose-50 dark:border-rose-900 dark:bg-rose-950/40 text-sm font-semibold text-rose-700 dark:text-rose-300">${ic('alert', 'w-4 h-4 inline -mt-0.5 me-1')}${esc(userProblem)}</p>` : ''}
@@ -1849,9 +1865,9 @@ const LOGS = {
       { h: 'Date', r: r => `<span class="font-medium">${fmtDate(r.date)}</span> <span class="text-slate-400 text-xs">${dayName(r.date)}</span>` },
       { h: 'Day Type', r: r => `<span class="inline-flex px-2 py-0.5 rounded-md text-xs font-medium ${r.dayType === 'Work' ? 'bg-navy/5 text-navy dark:bg-white/5 dark:text-slate-200' : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'}">${t(r.dayType)}</span>` },
       { h: 'Planned in advance?', r: r => isUnplanned(r) ? badge('amber', `${t('No')} · ${t('Unplanned')} −${fmtPct(S.settings.unplannedPenalty)}`) : `<span class="text-slate-500">${t(r.planned)}</span>` },
-      { h: 'Target Cases', r: r => `<span class="tabnum text-slate-500">${fmtNum(S.settings.dailyProductivityTarget * dayFactor(r.dayType))}</span>` },
-      { h: 'Cases Done', r: r => `<span class="tabnum font-semibold">${r.cases}</span>${fileCheck(r)}${r.fileDecisions ? `<div class="mt-0.5 text-[11px] text-slate-500 whitespace-nowrap">${decisionText(r.fileDecisions)}</div>` : ''}` },
-      { h: 'Achievement %', r: r => { const tg = S.settings.dailyProductivityTarget * dayFactor(r.dayType); return tg ? `<span class="tabnum font-semibold ${STATUS[statusOf(r.cases / tg)].text}">${fmtPct(r.cases / tg)}</span>` : '<span class="text-slate-300">—</span>'; } },
+      { h: 'Target Cases', r: r => { const b = baseTarget(r), tg = dayTarget(r), h = b ? downHours(r.memberId, r.date) : 0; return tg !== b ? `<span class="tabnum text-slate-400 line-through">${fmtNum(b)}</span> <span class="tabnum font-semibold">${fmtNum(tg)}</span><div class="mt-0.5 text-[11px] text-amber-700 dark:text-amber-300 whitespace-nowrap">System down ${nf1.format(h)}h</div>` : `<span class="tabnum text-slate-500">${fmtNum(b)}</span>`; } },
+      { h: 'Cases Done', r: r => `<span class="tabnum font-semibold">${r.cases}</span>${cutOf(r.memberId, r.date) ? `<div class="mt-0.5 text-[11px] text-rose-600 dark:text-rose-400 whitespace-nowrap">−${cutOf(r.memberId, r.date)} by Team Leader (shared claim)</div>` : ''}${r.fileDataChanged ? `<div class="mt-0.5 text-[11px] text-slate-500 whitespace-nowrap">${r.fileDataChanged} data changed</div>` : ''}${fileCheck(r)}${r.fileDecisions ? `<div class="mt-0.5 text-[11px] text-slate-500 whitespace-nowrap">${decisionText(r.fileDecisions)}</div>` : ''}` },
+      { h: 'Achievement %', r: r => { const tg = dayTarget(r), c0 = casesOf(r); return tg ? `<span class="tabnum font-semibold ${STATUS[statusOf(c0 / tg)].text}">${fmtPct(c0 / tg)}</span>` : '<span class="text-slate-300">—</span>'; } },
       { h: 'Notes', r: r => `<span class="text-slate-500">${esc(r.notes)}</span>` },
     ],
     summary: (c) => [badge(statusOf(c.kpi.productivity.pct), `${t('Productivity')} ${fmtPct(c.kpi.productivity.pct, 1)}`), badge(c.unplanned ? 'amber' : 'green', `${c.unplanned} ${t('Unplanned')}`),
@@ -1962,20 +1978,20 @@ const LOGS = {
   },
   system: {
     title: 'System Issues', icon: 'monitor',
-    subtitle: () => S.ui.lang === 'ar' ? 'حوادث تقنية المعلومات والبيانات التي غيرها مستخدم آخر والدقائق الضائعة.' : 'IT incidents and data changed by another user, with minutes lost.',
+    subtitle: () => S.ui.lang === 'ar' ? 'توقف السيستم.' : `System down time. Each approved hour lowers that day's target by ${S.settings.casesPerDownHour} cases. Data changed by another user is read from the daily sheet ("Data changed" in Comments).`,
     fields: [
       { name: 'date', label: 'Date', type: 'date' },
-      { name: 'type', label: 'Issue Type', type: 'select', options: () => opt(['IT Incident', 'Data changed by another user']) },
-      { name: 'minutes', label: 'Minutes Lost', type: 'number', min: 0, step: 5 },
+      { name: 'type', label: 'Issue Type', type: 'select', options: () => [{ v: 'IT Incident', l: 'System down (IT incident)' }] },
+      { name: 'hours', label: 'Hours down', type: 'number', min: 0.5, max: 12, step: 0.5 },
       { name: 'description', label: 'Description', type: 'text', optional: true },
     ],
     cols: [
       { h: 'Date', r: r => `<span class="font-medium">${fmtDate(r.date)}</span>` },
       { h: 'Issue Type', r: r => badge(r.type === 'IT Incident' ? 'amber' : 'none', t(r.type)) },
-      { h: 'Minutes Lost', r: r => `<span class="tabnum font-semibold">${r.minutes}</span>` },
+      { h: 'Time lost', r: r => r.hours != null ? `<span class="tabnum font-semibold">${nf1.format(+r.hours)} h</span> <span class="text-xs text-slate-500">−${nf1.format(r.hours * S.settings.casesPerDownHour)} cases</span>` : `<span class="tabnum font-semibold">${r.minutes} min</span>` },
       { h: 'Description', r: r => `<span class="text-slate-500">${esc(r.description)}</span>` },
     ],
-    summary: (c) => [badge('none', `${c.itIncidents} ${t('IT incidents')}`), badge('none', `${c.dataChanged} ${t('Data changed by another user')}`), badge(c.minutesLost > 120 ? 'amber' : 'none', `${c.minutesLost} min`)],
+    summary: (c) => [badge('none', `${c.itIncidents} ${t('IT incidents')}`), badge('none', `${c.dataChanged} ${t('Data changed by another user')}`), badge(c.downHours ? 'amber' : 'none', `${nf1.format(c.downHours)} h down`)],
   },
 };
 
@@ -2139,7 +2155,7 @@ function roleCell(mem) {
    The same claim (ASOP #) in the daily sheets of two or more users.
    ============================================================ */
 let DUP = { key: null, loading: false, error: '', groups: [], sheets: 0 };
-const DUP_TYPES = [['all', 'All repeats'], ['users', 'Between users'], ['self', 'Same user']];
+const DUP_TYPES = [['all', 'All repeats'], ['changed', 'Data changed by another user'], ['users', 'Between users'], ['self', 'Same user']];
 const DUP_SCOPES = [['period', 'Selected period'], ['3m', 'Last 3 months'], ['year', 'Whole year']];
 function dupRange() {
   const y = S.ui.year, m = S.ui.month, sc = S.ui.dupScope || 'period';
@@ -2160,10 +2176,11 @@ async function loadDuplicates(key, from, to) {
       const head = sh.head || [];
       const ci = head.findIndex(h => /asop|claim/i.test(h)); if (ci < 0) return;
       const di = head.findIndex(h => /decision/i.test(h));
+      const ni = head.findIndex(h => /comment|note/i.test(h));
       sh.rows.forEach((row, ri) => {
         const k = claimKey(row[ci]); if (!k) return;
         if (!map.has(k)) map.set(k, []);
-        map.get(k).push({ entryId: sh.id, uid: sh.uid, date: sh.date, decision: di >= 0 ? String(row[di] ?? '') : '', claim: String(row[ci]).trim(), row: ri + 1 });
+        map.get(k).push({ entryId: sh.id, uid: sh.uid, date: sh.date, decision: di >= 0 ? String(row[di] ?? '') : '', claim: String(row[ci]).trim(), row: ri + 1, dc: ni >= 0 && /data\s*-?\s*change/i.test(String(row[ni] ?? '')) });
       });
     });
     const groups = [];
@@ -2171,12 +2188,29 @@ async function loadDuplicates(key, from, to) {
       if (hits.length < 2) return;
       hits.sort((a, b) => a.date.localeCompare(b.date) || a.row - b.row);
       const users = new Set(hits.map(h => h.uid)).size;
-      groups.push({ claim: hits[0].claim, key: k, hits, users, type: users > 1 ? 'users' : 'self', last: hits[hits.length - 1].date });
+      groups.push({ claim: hits[0].claim, key: k, hits, users, type: users > 1 ? (hits.some(h => h.dc) ? 'changed' : 'users') : 'self', last: hits[hits.length - 1].date });
     });
     groups.sort((a, b) => b.last.localeCompare(a.last) || a.key.localeCompare(b.key));
     DUP = { key, loading: false, error: '', groups, sheets: sheets.length };
   } catch (e) { if (DUP.key === key) DUP = { key, loading: false, error: errText(e), groups: [], sheets: 0 }; }
   if (S.ui.tab === 'duplicates') render();
+}
+const splitId = (k) => encodeURIComponent(k).slice(0, 700);
+function splitPicker(g, nameOf) {
+  const cur = SPLITS.find(x => x.id === splitId(g.key)); const keep = cur ? cur.keep : 'all';
+  const uids = [...new Set(g.hits.map(h => h.uid))];
+  return `<label class="mt-2 block text-[11px] font-semibold text-slate-500 dark:text-slate-400">Count for
+    <select data-change="claim-split" data-key="${esc(g.key)}" class="${SELECT_SM} mt-1 w-full max-w-[13rem] font-semibold ${keep !== 'all' ? 'border-brandteal text-brandteal' : ''}">
+      <option value="all" ${keep === 'all' ? 'selected' : ''}>All ${uids.length} users</option>${uids.map(u => `<option value="${esc(u)}" ${keep === u ? 'selected' : ''}>${nameOf(u)} only</option>`).join('')}</select></label>`;
+}
+async function saveSplit(key, keep) {
+  const g = DUP.groups.find(x => x.key === key); if (!g) return;
+  const id = splitId(key); const before = SPLITS;
+  const data = { claim: g.claim, key, keep, uids: [...new Set(g.hits.map(h => h.uid))], cut: g.hits.filter(h => h.uid !== keep).map(h => ({ uid: h.uid, date: h.date })), by: S.meId, at: Date.now() };
+  setSplits(keep === 'all' ? SPLITS.filter(x => x.id !== id) : SPLITS.filter(x => x.id !== id).concat({ id, ...data }));
+  render();
+  try { await (keep === 'all' ? FB.deleteSplit(id) : FB.setSplit(id, data)); toast(keep === 'all' ? `${g.claim} counts for every user again` : `${g.claim} now counts for one user only`, 'success'); }
+  catch (e) { setSplits(before); render(); toast(errText(e), 'error'); }
 }
 function viewDuplicates() {
   const [from, to, label] = dupRange();
@@ -2210,9 +2244,9 @@ function viewDuplicates() {
     });
   });
   const users = [...per.entries()].sort((a, b) => b[1].later - a[1].later || b[1].own - a[1].own || b[1].shared - a[1].shared);
-  const nUsers = ALL.filter(g => g.type === 'users').length, nSelf = ALL.filter(g => g.type === 'self').length;
+  const nUsers = ALL.filter(g => g.type !== 'self').length, nChanged = ALL.filter(g => g.type === 'changed').length, nSelf = ALL.filter(g => g.type === 'self').length;
   const cards = `<div class="grid sm:grid-cols-3 gap-4 mb-6">
-    ${statCard('alert', 'Claims under 2+ users', `<span class="${nUsers ? 'text-rose-600 dark:text-rose-400' : ''}">${nUsers}</span>`, `${DUP.sheets} daily sheets checked`, '', nUsers ? 'text-rose-600 bg-rose-100 dark:bg-rose-900/40 dark:text-rose-300' : undefined)}
+    ${statCard('alert', 'Claims under 2+ users', `<span class="${nUsers ? 'text-rose-600 dark:text-rose-400' : ''}">${nUsers}</span>`, `${nChanged ? `${nChanged} marked Data changed · ` : ''}${DUP.sheets} daily sheets checked`, '', nUsers ? 'text-rose-600 bg-rose-100 dark:bg-rose-900/40 dark:text-rose-300' : undefined)}
     ${statCard('users', 'Claims repeated by the same user', `<span class="${nSelf ? 'text-amber-600 dark:text-amber-400' : ''}">${nSelf}</span>`, 'Same number logged twice or more by one user', '', nSelf ? 'text-amber-700 bg-amber-100 dark:bg-amber-900/40 dark:text-amber-300' : undefined)}
     ${statCard('activity', 'Extra cases counted', G.reduce((s, g) => s + g.hits.length - 1, 0), 'Every time after the first, on the claims shown')}
   </div>`;
@@ -2222,10 +2256,10 @@ function viewDuplicates() {
     <div class="overflow-x-auto thin-scroll"><table class="min-w-full text-sm"><thead class="${THEAD}"><tr><th class="${TH}">User</th><th class="${TH}">Shared claims</th><th class="${TH}">Logged after another user</th><th class="${TH}">Own repeats</th></tr></thead>
     <tbody class="divide-y divide-slate-100 dark:divide-slate-800">${users.map(([uid, p]) => `<tr><td class="${TD} font-medium">${nameOf(uid)}</td><td class="${TD} tabnum">${p.shared}</td><td class="${TD} tabnum ${p.later ? 'text-rose-600 dark:text-rose-400 font-semibold' : ''}">${p.later}</td><td class="${TD} tabnum ${p.own ? 'text-amber-700 dark:text-amber-400 font-semibold' : ''}">${p.own}</td></tr>`).join('')}</tbody></table></div></div>`;
   const rows = G.map(g => `<tr data-q="${esc(g.key.toLowerCase() + ' ' + g.hits.map(h => nameOf(h.uid)).join(' ').toLowerCase())}" class="align-top">
-      <td class="${TD}"><p class="font-semibold tabnum">${esc(g.claim)}</p><p class="mt-1">${g.type === 'users' ? badge('red', 'Between users') : badge('amber', 'Same user')}</p></td>
+      <td class="${TD}"><p class="font-semibold tabnum">${esc(g.claim)}</p><p class="mt-1">${g.type === 'changed' ? badge('none', 'Data changed by another user') : g.type === 'users' ? badge('red', 'Between users') : badge('amber', 'Same user')}</p>${g.users > 1 ? splitPicker(g, nameOf) : ''}</td>
       <td class="${TD}"><div class="space-y-1.5">${g.hits.map((h, i) => `<div class="flex flex-wrap items-center gap-2">
         <span class="w-5 text-xs text-slate-400 tabnum">${i + 1}.</span><span class="font-medium">${nameOf(h.uid)}</span>
-        <span class="text-slate-500 text-xs">${fmtDate(h.date)} ${h.date.slice(0, 4)} · row ${h.row}</span>${decBadge(h.decision)}${apprBadge(entryOf(h.entryId))}
+        <span class="text-slate-500 text-xs">${fmtDate(h.date)} ${h.date.slice(0, 4)} · row ${h.row}</span>${decBadge(h.decision)}${h.dc ? badge('none', 'Data changed') : ''}${apprBadge(entryOf(h.entryId))}
         <button type="button" data-action="dup-sheet" data-id="${esc(h.entryId)}" data-uid="${esc(h.uid)}" data-date="${esc(h.date)}" data-claim="${esc(h.claim)}" class="text-xs font-semibold text-brandteal hover:underline">Open sheet</button></div>`).join('')}</div></td>
       <td class="${TD} tabnum">${g.users}</td><td class="${TD} tabnum">${g.hits.length}</td></tr>`).join('');
   return head + cards + perTable + `<div class="${CARD} overflow-hidden">
@@ -2296,6 +2330,7 @@ function viewSettings() {
       <h2 class="font-semibold text-navy dark:text-white mb-4">${t('Targets')}</h2>
       <div class="grid sm:grid-cols-2 xl:grid-cols-1 gap-4">
         ${num('dailyProductivityTarget', 'Daily productivity target (cases/day)', 'num', 1)}
+        ${num('casesPerDownHour', 'Cases per hour of system downtime', 'num', 1)}
         ${num('halfDayFactor', 'Half-day factor', 'num', 0.05)}
         ${num('monthlySavingsTarget', 'Monthly savings target (AED)', 'num', 1000)}
         ${num('monthlySmoTarget', 'Monthly SMO target (cases)', 'num', 1)}
@@ -2670,7 +2705,7 @@ async function saveSheetDays(sheet, form, btn) {
       memberId: form.memberId, approval: form.approval, dayType: form.dayType, planned: form.planned || 'Yes', notes: '',
       date: d.date, cases: single ? form.cases : d.total,
       fileName: sheet.name.slice(0, 200), fileClaims: d.total, fileApproved: d.approved, fileTotal: d.total, fileDecisions: d.decisions,
-      fileSavingsAED: Math.round(d.savingsAED * 100) / 100, fileSmo: d.smo.length, fileByCountry: d.byCountry,
+      fileSavingsAED: Math.round(d.savingsAED * 100) / 100, fileSmo: d.smo.length, fileByCountry: d.byCountry, fileDataChanged: d.dataChanged.length,
     };
     const base = { memberId: row.memberId, approval: row.approval, date: row.date };
     const extra = [
@@ -2711,6 +2746,7 @@ document.addEventListener('change', (e) => {
   if (ch === 'dup-type') { S.ui.dupType = el.value; save(); render(); return; }
   if (ch === 'dup-scope') { S.ui.dupScope = el.value; save(); render(); return; }
   if (ch === 'appr-who') { S.ui.apprWho = el.value; render(); return; }
+  if (ch === 'claim-split') { saveSplit(el.dataset.key, el.value); return; }
   if (ch === 'claims-file') { loadDaySheet(el.files && el.files[0]); return; }
   if (el.id === 'f-dayType' && el.closest('form[data-log="productivity"]')) { PROD_DAY_TYPE = el.value; renderKeepForm(); return; }
   if (ch === 'member-market') {
