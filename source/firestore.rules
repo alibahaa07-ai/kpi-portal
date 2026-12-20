@@ -35,7 +35,9 @@ service cloud.firestore {
       allow update: if (isOwner() && uid != request.auth.uid)
         || (isLeader() && uid != request.auth.uid
             && staffRole(resource.data.role) && staffRole(request.resource.data.role)
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'name', 'market']))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'name', 'market', 'sheetName']))
+        || (isOwner() && uid == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sheetName']))
         || (signedIn() && request.auth.uid == uid
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mustChangePassword'])
             && request.resource.data.mustChangePassword == false);

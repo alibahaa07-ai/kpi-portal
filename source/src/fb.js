@@ -87,7 +87,7 @@ const FB = {
   saveSettings(s) { return setDoc(doc(db, 'settings', 'global'), s); },
 
   // Creates the login on a separate app instance so the team leader stays signed in.
-  async createMember({ email, password, name, market, role }) {
+  async createMember({ email, password, name, market, role, sheetName = '' }) {
     const sec = initializeApp(config, 'create-' + Date.now());
     try {
       const a2 = getAuth(sec);
@@ -95,7 +95,7 @@ const FB = {
       const cred = await createUserWithEmailAndPassword(a2, email, password);
       const uid = cred.user.uid;
       await signOut(a2);
-      const data = { name, email, market, role, mustChangePassword: true };
+      const data = { name, email, market, role, sheetName, mustChangePassword: true };
       await setDoc(doc(db, 'users', uid), data);
       return { id: uid, ...data };
     } finally { await deleteApp(sec); }
@@ -103,6 +103,7 @@ const FB = {
   removeMember(uid) { return deleteDoc(doc(db, 'users', uid)); },
   setRole(uid, role) { return updateDoc(doc(db, 'users', uid), { role }); },
   setMarket(uid, market) { return updateDoc(doc(db, 'users', uid), { market }); },
+  setSheetName(uid, sheetName) { return updateDoc(doc(db, 'users', uid), { sheetName }); },
   setDisabled(uid, disabled) { return updateDoc(doc(db, 'users', uid), { disabled }); },
   async updateMany(ids, patch) {
     for (let i = 0; i < ids.length; i += 400) {
