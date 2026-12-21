@@ -5790,16 +5790,23 @@ function soSection(list, nameOf) {
   const st = (g) => g.so === 'ok' ? badge('green', 'Signed off') : g.so === 'abuse' ? badge('red', 'Not allowed: same or lower authority') : badge('amber', 'Authority not set');
   const au = (uid) => { const a = authOf(uid); return a == null ? '<span class="text-slate-400">not set</span>' : 'AED ' + nf0.format(a); };
   const hit = (g, uid) => g.hits.find(h => h.uid === uid) || {};
+  // The decision each of the two took; a different decision after sign-off shows in red.
+  const decOf = (g, uid) => String(hit(g, uid).decision || '').trim();
+  const changed = (g) => decOf(g, g.from).toLowerCase() !== decOf(g, g.by).toLowerCase();
+  const decTxt = (g, uid) => `<span class="${changed(g) ? 'font-bold text-rose-600 dark:text-rose-400' : 'font-semibold text-slate-700 dark:text-slate-200'}">${esc(decOf(g, uid) || 'no decision')}</span>`;
+  const nChanged = list.filter(changed).length;
   const rows = list.slice().sort((a, b) => ({ abuse: 0, unset: 1, ok: 2 }[a.so] - { abuse: 0, unset: 1, ok: 2 }[b.so]) || b.last.localeCompare(a.last)).map(g => `<tr class="align-top ${g.so === 'abuse' ? 'bg-rose-50/70 dark:bg-rose-950/30' : ''}">
     <td class="${TD} font-semibold tabnum">${esc(g.claim)}</td>
     <td class="${TD}"><p class="font-medium">${nameOf(g.from)}</p><p class="text-xs text-slate-500">${fmtDate(hit(g, g.from).date)} · Sent for SO: ${hit(g, g.from).so === 'yes' ? 'Yes' : 'blank'} · ${au(g.from)}</p></td>
+    <td class="${TD}">${decTxt(g, g.from)}</td>
     <td class="${TD}"><p class="font-medium">${nameOf(g.by)}</p><p class="text-xs text-slate-500">${fmtDate(hit(g, g.by).date)} · ${au(g.by)}</p></td>
+    <td class="${TD}">${decTxt(g, g.by)}${changed(g) ? `<p class="mt-1">${badge('red', 'Decision changed')}</p>` : ''}</td>
     <td class="${TD}">${st(g)}</td></tr>`).join('');
   return `<div class="${CARD} overflow-hidden mt-6">
     <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800"><h2 class="font-semibold">Sign-off (SO) report</h2>
       <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">A claim sent for SO ("Yes", or left blank) and logged again by someone with a higher financial authority is a sign-off: it counts for both and is not a repeat. "Yes" with no one higher is flagged. Set each person's authority in Users &amp; Settings.</p>
-      <div class="mt-3 flex flex-wrap gap-2">${badge('green', `${nOk} signed off`)}${badge(nBad ? 'red' : 'none', `${nBad} not allowed`)}${nUnset ? badge('amber', `${nUnset} authority not set`) : ''}</div></div>
-    ${list.length ? `<div class="overflow-x-auto thin-scroll"><table class="min-w-full text-sm"><thead class="${THEAD}"><tr><th class="${TH}">Claim (ASOP #)</th><th class="${TH}">Sent for SO by</th><th class="${TH}">Signed off by</th><th class="${TH}">Check</th></tr></thead>
+      <div class="mt-3 flex flex-wrap gap-2">${badge('green', `${nOk} signed off`)}${badge(nBad ? 'red' : 'none', `${nBad} not allowed`)}${nUnset ? badge('amber', `${nUnset} authority not set`) : ''}${nChanged ? badge('red', `${nChanged} decision changed`) : ''}</div></div>
+    ${list.length ? `<div class="overflow-x-auto thin-scroll"><table class="min-w-full text-sm"><thead class="${THEAD}"><tr><th class="${TH}">Claim (ASOP #)</th><th class="${TH}">Sent for SO by</th><th class="${TH}">Decision</th><th class="${TH}">Signed off by</th><th class="${TH}">Decision</th><th class="${TH}">Check</th></tr></thead>
     <tbody class="divide-y divide-slate-100 dark:divide-slate-800">${rows}</tbody></table></div>` : '<p class="px-5 py-8 text-center text-sm text-slate-500">No sign-offs in this period.</p>'}</div>`;
 }
 // Duplicates and sign-offs after the Show and User filters (used by the page and its exports).
@@ -5828,8 +5835,10 @@ function exportDup(kind) {
   if (kind === 'so') {
     const hit = (g, uid) => g.hits.find(h => h.uid === uid) || {};
     const au = (uid) => authOf(uid) ?? 'not set';
-    downloadCSV([['Claim (ASOP #)', 'Sent for SO by', 'Date', 'Sent for SO', 'Authority (AED)', 'Signed off by', 'Date', 'Authority (AED)', 'Check'],
-      ...SO.map(g => [g.claim, dupName(g.from), hit(g, g.from).date, hit(g, g.from).so === 'yes' ? 'Yes' : 'blank', au(g.from), dupName(g.by), hit(g, g.by).date, au(g.by),
+    const dec = (g, uid) => String(hit(g, uid).decision || '').trim();
+    downloadCSV([['Claim (ASOP #)', 'Sent for SO by', 'Date', 'Sent for SO', 'Authority (AED)', 'Decision', 'Signed off by', 'Date', 'Authority (AED)', 'Decision', 'Decision changed', 'Check'],
+      ...SO.map(g => [g.claim, dupName(g.from), hit(g, g.from).date, hit(g, g.from).so === 'yes' ? 'Yes' : 'blank', au(g.from), dec(g, g.from), dupName(g.by), hit(g, g.by).date, au(g.by), dec(g, g.by),
+        dec(g, g.from).toLowerCase() !== dec(g, g.by).toLowerCase() ? 'Yes' : 'No',
         g.so === 'ok' ? 'Signed off' : g.so === 'abuse' ? 'Not allowed: same or lower authority' : 'Authority not set'])], `NEXtCARE_Sign_offs_${tag}.csv`);
   } else {
     const rows = [['Claim (ASOP #)', 'Type', 'Users', 'Times', '#', 'User', 'Date', 'Sheet row', 'Decision', 'Data changed', 'Day status']];
