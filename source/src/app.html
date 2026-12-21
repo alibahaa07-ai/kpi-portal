@@ -382,16 +382,19 @@ function setPeriod(y, m, d, mode) {
 async function reloadData(profile) {
   const d = await FB.loadAll(profile, S.ui.year, isReviewer(), OWNER_UID);
   LOADED = isReviewer() ? new Set([S.ui.year]) : 'all';
-  const pick = (u) => ({ id: u.id, name: u.name || u.email, market: u.market || 'UAE', email: u.email || '', role: u.role, disabled: !!u.disabled, sheetName: u.sheetName || '' });
+  const pick = (u) => ({ id: u.id, name: u.name || u.email, market: u.market || 'UAE', email: u.email || '', role: u.role, disabled: !!u.disabled, sheetName: u.sheetName || '', authority: u.authority == null || u.authority === '' ? null : +u.authority });
   S.team = d.team.map(pick);
   S.users = d.users.map(pick);
   S.settings = d.settings ? { ...clone(DEFAULT_SETTINGS), ...d.settings } : clone(DEFAULT_SETTINGS);
   S.logs = emptyLogs();
   mergeEntries(d.entries);
   setSplits(d.splits || []);
+  SWAPS = d.swaps || [];
   setRosters(d.rosters || []);
   S.meId = profile.id;
   if (isReviewer() && !S.team.find(m => m.id === S.ui.activeMember)) S.ui.activeMember = (S.team.find(m => m.id === S.meId) || S.team[0])?.id || null;
+  // A Senior adds work only for themselves, so they start on their own page.
+  if (isReviewer() && !isLeader() && S.team.some(m => m.id === S.meId)) S.ui.activeMember = S.meId;
   if ((!isReviewer() && ['team', 'approvals'].includes(S.ui.tab)) || (!isLeader() && ['settings', 'analytics', 'duplicates', 'roster'].includes(S.ui.tab))) S.ui.tab = 'dashboard';
   _asOf = null;
 }
@@ -421,15 +424,27 @@ const downHours = (mid, date) => S.logs.system.reduce((a, r) => a + (r.memberId 
 const baseTarget = (r) => S.settings.dailyProductivityTarget * dayFactor(r.dayType);
 const downCut = (mid, date) => (+S.settings.casesPerDownHour || 0) * downHours(mid, date);
 // Shift roster: uid -> Map(date -> code). A later month's roster wins where two overlap.
-let ROSTERS = [], RMAP = new Map(), RMONTHS = new Set();
+let ROSTERS = [], RMAP = new Map(), RMONTHS = new Set(), RBASE = new Map(), RNAME = new Map(), SWAPS = [], SWAPPED = new Set();
 const isShift = (c) => /\d{1,2}(:\d{2})?\s*(AM|PM)/i.test(String(c || ''));
 const isOffCode = (c) => /^(off|day ?off|rest)$/i.test(String(c || '').trim());
 function setRosters(list) {
-  ROSTERS = list.slice().sort((a, b) => a.id.localeCompare(b.id)); RMAP = new Map(); RMONTHS = new Set();
+  ROSTERS = list.slice().sort((a, b) => a.id.localeCompare(b.id)); RMAP = new Map(); RMONTHS = new Set(); RBASE = new Map(); RNAME = new Map(); SWAPPED = new Set();
   ROSTERS.forEach(ro => (ro.people || []).forEach(pp => { if (!pp.uid) return;
+    RNAME.set(pp.uid, pp.name);
     const mp = RMAP.get(pp.uid) || new Map(); RMAP.set(pp.uid, mp);
-    Object.entries(pp.days || {}).forEach(([d, c]) => { mp.set(d, c); RMONTHS.add(pp.uid + '|' + d.slice(0, 7)); }); }));
+    const bp = RBASE.get(pp.uid) || new Map(); RBASE.set(pp.uid, bp);
+    Object.entries(pp.days || {}).forEach(([d, c]) => { mp.set(d, c); bp.set(d, c); RMONTHS.add(pp.uid + '|' + d.slice(0, 7)); }); }));
+  // An approved shift swap trades the two people's roster days on the dates it names.
+  SWAPS.filter(x => x.status === 'approved').sort((a, b) => (a.at || 0) - (b.at || 0)).forEach(x => {
+    const A = RMAP.get(x.uid), B = RMAP.get(x.with); if (!A || !B) return;
+    [...new Set([x.date, x.withDate || x.date])].forEach(d => {
+      if (!A.has(d) || !B.has(d)) return;
+      const a = A.get(d); A.set(d, B.get(d)); B.set(d, a); SWAPPED.add(x.uid + '|' + d); SWAPPED.add(x.with + '|' + d);
+    });
+  });
 }
+const setSwaps = (list) => { SWAPS = list; setRosters(ROSTERS); };
+const baseCode = (mid, date) => RBASE.get(mid)?.get(date);
 const rosterCode = (mid, date) => RMAP.get(mid)?.get(date);
 const hasRoster = (mid, y, m) => RMONTHS.has(`${mid}|${y}-${pad(m + 1)}`);
 // Required cases on a roster day: 55 on a shift day; an approved Half Day halves it, approved
@@ -667,6 +682,8 @@ function openAddMember() {
           <div><label class="${LABEL}" for="mmarket">${t('Market')}</label><select id="mmarket" name="market" class="${INPUT}">${MARKETS.map(m => `<option value="${m}">${m}</option>`).join('')}</select></div>
           <div><label class="${LABEL}" for="mrole">${t('Role')}</label><select id="mrole" name="role" class="${INPUT}">${assignableRoles().map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
         </div>
+        <div><label class="${LABEL}" for="mauth">Financial authority (AED) <span class="font-normal text-slate-400">(optional)</span></label><input id="mauth" name="authority" type="number" min="0" step="1" class="${INPUT}" placeholder="e.g. 5000">
+          <p class="mt-1 text-xs text-slate-500">Used to check sign-offs: a claim sent for SO must be signed off by someone with a higher authority.</p></div>
         <p id="member-err" role="alert" class="hidden text-sm text-rose-600 dark:text-rose-400"></p>
       </div>
       <div class="flex justify-end gap-2 mt-6">
@@ -818,6 +835,7 @@ const NAV = [
     { id: 'sheets', label: 'From sheets', icon: 'sheet' },
     { id: 'quality', label: 'Quality & Disputes', icon: 'shield' },
     { id: 'other', label: 'Other logs', icon: 'list' },
+    { id: 'swaps', label: 'Shift swaps', icon: 'swap' },
   ] },
   { group: 'Review', items: [
     { id: 'approvals', label: 'Approvals', icon: 'inbox', reviewerOnly: true },
@@ -856,8 +874,9 @@ function sidebarNav() {
           ${g.items.filter(navVisible).map(i => {
             const active = S.ui.tab === i.id;
             let b = '';
-            if (i.id === 'approvals') { const n = pendingAll().length; b = n ? `<span class="ms-auto text-[11px] font-semibold px-1.5 py-0.5 rounded-md ${active ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'}">${n}</span>` : ''; }
-            if (i.id === 'duplicates' && DUP.key && !DUP.loading && DUP.groups.length) b = `<span class="ms-auto text-[11px] font-semibold px-1.5 py-0.5 rounded-md ${active ? 'bg-white/20 text-white' : 'bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300'}">${DUP.groups.length}</span>`;
+            if (i.id === 'approvals') { const n = approvable().length + (isLeader() ? SWAPS.filter(x => x.status === 'pending').length : 0); b = n ? `<span class="ms-auto text-[11px] font-semibold px-1.5 py-0.5 rounded-md ${active ? 'bg-white/20 text-white' : 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300'}">${n}</span>` : ''; }
+            const nDup = DUP.groups.filter(g => !g.so || g.so === 'abuse').length;
+            if (i.id === 'duplicates' && DUP.key && !DUP.loading && nDup) b = `<span class="ms-auto text-[11px] font-semibold px-1.5 py-0.5 rounded-md ${active ? 'bg-white/20 text-white' : 'bg-rose-100 text-rose-800 dark:bg-rose-900/40 dark:text-rose-300'}">${nDup}</span>`;
             if (i.id === 'dashboard') b = `<span class="ms-auto text-[11px] font-semibold px-1.5 py-0.5 rounded-md ${STATUS[statusOf(score)].badge}">${fmtPct(score)}</span>`;
             return `<li><button data-action="nav" data-tab="${i.id}" class="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-colors ${active ? 'bg-navy text-white shadow-sm dark:bg-navy-light' : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-slate-800 dark:hover:text-white'}" ${active ? 'aria-current="page"' : ''}>
               <span class="${active ? 'text-white' : 'text-brandteal'}">${ic(i.icon)}</span><span class="truncate text-start">${t(i.label)}</span>${b}</button></li>`;
@@ -924,6 +943,7 @@ function openProfile() {
     </div>
     <dl class="mt-5 divide-y divide-slate-100 dark:divide-slate-800">
       ${row('Market', esc(me.market || '—'))}
+      ${row('Financial authority', me.authority != null ? fmtAED(me.authority) : 'Not set')}
       ${isReviewer() ? row('Team', `${S.team.length} member${S.team.length === 1 ? '' : 's'}`) : ''}
       ${row('Account created', fmtStamp(meta.creationTime))}
       ${row('Last sign-in', fmtStamp(meta.lastSignInTime))}
@@ -994,7 +1014,7 @@ function viewShell() {
 }
 
 function viewTab() {
-  if (isReviewer() && !S.team.length && !['team', 'settings', 'approvals', 'duplicates', 'roster'].includes(S.ui.tab)) {
+  if (isReviewer() && !S.team.length && !['team', 'settings', 'approvals', 'duplicates', 'roster', 'swaps'].includes(S.ui.tab)) {
     return `<div class="${CARD} p-10 text-center max-w-lg mx-auto mt-10"><span class="mx-auto w-12 h-12 rounded-full bg-brandteal/10 text-brandteal flex items-center justify-center">${ic('users', 'w-6 h-6')}</span>
       <p class="mt-4 font-semibold">${t('Add your first team member to start.')}</p>${isLeader() ? `<button data-action="add-member" class="${BTN_T} mt-4">${t('+ Add Team Member')}</button>` : ''}</div>`;
   }
@@ -1009,6 +1029,7 @@ function viewTab() {
     case 'settings': return isLeader() ? viewSettings() : viewDashboard();
     case 'duplicates': return isLeader() ? viewDuplicates() : viewDashboard();
     case 'roster': return isLeader() ? viewRoster() : viewDashboard();
+    case 'swaps': return viewSwaps();
     default: return LOGS[S.ui.tab] ? viewLog(S.ui.tab) : viewDashboard();
   }
 }
@@ -1132,11 +1153,11 @@ function monthCalendar(id, m) {
     const date = `${y}-${pad(m + 1)}-${pad(d)}`; const r = byDate.get(date); const sel = curDay() === d;
     let style = '', cls = 'border border-slate-200 dark:border-slate-700 text-slate-400', tip = `${d} ${MONTH_SHORT(m)}: nothing logged`;
     if (date > today) { cls = 'border border-dashed border-slate-200 dark:border-slate-800 text-slate-300 dark:text-slate-600'; tip = `${d} ${MONTH_SHORT(m)}`; }
-    const rc = rosterCode(id, date);
+    const rc = rosterCode(id, date); const sw = SWAPPED.has(id + '|' + date) ? ' · swapped' : '';
     if (rc !== undefined && !r) {
-      if (!isShift(rc)) { cls = 'bg-slate-100 dark:bg-slate-800 text-slate-400'; tip = `${d} ${MONTH_SHORT(m)}: ${rc} (roster)`; }
-      else if (date < today) { cls = 'border-2 border-dashed border-rose-400 text-rose-600 dark:text-rose-400'; tip = `${d} ${MONTH_SHORT(m)}: shift ${rc} · no sheet uploaded`; missing++; }
-      else { cls = 'border border-brandteal/50 text-brandteal'; tip = `${d} ${MONTH_SHORT(m)}: shift ${rc} · ${rosterTarget(id, date)} cases required`; }
+      if (!isShift(rc)) { cls = 'bg-slate-100 dark:bg-slate-800 text-slate-400'; tip = `${d} ${MONTH_SHORT(m)}: ${rc} (roster)${sw}`; }
+      else if (date < today) { cls = 'border-2 border-dashed border-rose-400 text-rose-600 dark:text-rose-400'; tip = `${d} ${MONTH_SHORT(m)}: shift ${rc}${sw} · no sheet uploaded`; missing++; }
+      else { cls = 'border border-brandteal/50 text-brandteal'; tip = `${d} ${MONTH_SHORT(m)}: shift ${rc}${sw} · ${rosterTarget(id, date)} cases required`; }
     }
     if (r) {
       const tg = dayTarget(r); const a = approvalOf(r);
@@ -1296,10 +1317,11 @@ function rosterTable(r, editable) {
   const [y, mo] = r.id.split('-'); const label = `${MONTHS_EN[+mo - 1]} ${y}`;
   const staff = S.users.filter(u => u.id !== OWNER_UID);
   const used = new Set(r.people.map(pp => pp.uid).filter(Boolean));
-  const body = r.people.map((pp, i) => { const n = rosterCount(pp, r.id);
+  const body = r.people.map((pp, i) => { const eff = !editable && pp.uid ? { ...pp, days: Object.fromEntries(Object.entries(pp.days).map(([d, c]) => [d, rosterCode(pp.uid, d) ?? c])) } : pp;
+    const n = rosterCount(eff, r.id); const nSw = !editable && pp.uid ? Object.keys(pp.days).filter(d => d.startsWith(r.id) && SWAPPED.has(pp.uid + '|' + d)).length : 0;
     const who = editable ? `<select data-change="roster-match" data-i="${i}" class="${SELECT_SM} ${pp.uid ? '' : 'border-amber-400 text-amber-700 dark:text-amber-300'}"><option value="">— Not on the portal —</option>${staff.map(u => `<option value="${esc(u.id)}" ${pp.uid === u.id ? 'selected' : ''} ${pp.uid !== u.id && used.has(u.id) ? 'disabled' : ''}>${esc(u.name)}</option>`).join('')}</select>`
       : pp.uid ? esc(memberById(pp.uid)?.name || (S.users.find(u => u.id === pp.uid) || {}).name || 'Removed user') : badge('amber', 'Not matched');
-    return `<tr class="${pp.uid ? '' : 'bg-amber-50/60 dark:bg-amber-950/20'}"><td class="${TD} font-medium">${esc(pp.name)}${pp.short ? ` <span class="text-xs text-slate-400">${esc(pp.short)}</span>` : ''}</td><td class="${TD}">${who}</td>
+    return `<tr class="${pp.uid ? '' : 'bg-amber-50/60 dark:bg-amber-950/20'}"><td class="${TD} font-medium">${esc(pp.name)}${pp.short ? ` <span class="text-xs text-slate-400">${esc(pp.short)}</span>` : ''}${nSw ? ` ${badge('none', `${nSw} day${nSw === 1 ? '' : 's'} swapped`)}` : ''}</td><td class="${TD}">${who}</td>
       <td class="${TD} tabnum font-semibold">${n.work}</td><td class="${TD} tabnum font-bold">${nf0.format(n.work * S.settings.dailyProductivityTarget)}</td><td class="${TD} tabnum">${n.off}</td><td class="${TD} tabnum">${n.leave}</td></tr>`; }).join('');
   const other = new Set(); r.people.forEach(pp => Object.keys(pp.days).forEach(d => { if (!d.startsWith(r.id)) other.add(d.slice(0, 7)); }));
   return `<div class="overflow-x-auto thin-scroll"><table class="min-w-full text-sm"><thead class="${THEAD}"><tr>${['Name in roster', 'Portal user', `Shift days (${label})`, 'Required cases', 'Off', 'Leave / other'].map(h => `<th class="${TH}">${h}</th>`).join('')}</tr></thead>
@@ -1740,6 +1762,42 @@ let PROD_DAY_TYPE = 'Work'; // Day Type chosen in the Productivity form; decides
 // Fields of a log form that apply right now (Productivity hides some depending on the Day Type).
 const formFields = (key) => LOGS[key].fields.filter(f => !f.show || f.show(PROD_DAY_TYPE));
 let OPEN_SHEET = null; // sheet shown in the viewer
+// Repeat check for days waiting approval: entry id -> Map(claim -> { kind, text }).
+let APPR = { key: null, loading: false, error: '', marks: new Map() };
+const addDaysIso = (iso, n) => { const d = parseDate(iso); d.setDate(d.getDate() + n); return isoDate(d); };
+async function loadApprovalChecks(key, ids) {
+  APPR = { key, loading: true, error: '', marks: new Map() };
+  try {
+    const days = ids.map(id => S.logs.productivity.find(x => x.id === id)).filter(Boolean);
+    const from = addDaysIso(days.reduce((a, r) => r.date < a ? r.date : a, days[0].date), -92);
+    const to = days.reduce((a, r) => r.date > a ? r.date : a, isoDate(asOf()));
+    const sheets = await FB.listSheets(from, to);
+    if (APPR.key !== key) return;
+    const want = new Set(ids); const marks = new Map();
+    const nameOf = (uid) => personOf(uid)?.name || 'another user';
+    claimGroups(claimHits(sheets)).forEach(g => {
+      if (g.so === 'ok') return;
+      g.hits.forEach(h => {
+        if (!want.has(h.entryId)) return;
+        const others = g.hits.filter(o => o !== h);
+        const text = g.so === 'abuse' ? `Sent for SO, but ${nameOf(g.by)} has no higher authority`
+          : others.map(o => `${o.uid === h.uid ? 'Same user' : nameOf(o.uid)} · ${fmtDate(o.date)}${o.dc ? ' · Data changed' : ''}`).join('; ');
+        const mp = marks.get(h.entryId) || new Map(); marks.set(h.entryId, mp);
+        mp.set(claimKey(h.claim), { kind: g.so === 'abuse' ? 'abuse' : g.type, text });
+      });
+    });
+    APPR = { key, loading: false, error: '', marks };
+  } catch (e) { if (APPR.key === key) APPR = { key, loading: false, error: errText(e), marks: new Map() }; }
+  if (S.ui.tab === 'approvals') render();
+}
+function apprCheckCell(r) {
+  const open = `<button type="button" data-action="view-sheet" data-id="${r.id}" class="inline-flex items-center gap-1 text-xs font-semibold text-brandteal hover:underline">${ic('eye', 'w-3.5 h-3.5')}Open sheet</button>`;
+  if (r.fileClaims == null) return '';
+  if (APPR.loading) return `<div class="mt-1.5 flex flex-wrap items-center gap-2">${open}<span class="text-xs text-slate-400">Checking repeats…</span></div>`;
+  if (APPR.error) return `<div class="mt-1.5 flex flex-wrap items-center gap-2">${open}<span class="text-xs text-rose-600">Repeat check failed</span></div>`;
+  const mp = APPR.marks.get(r.id); const n = mp ? mp.size : 0; const bad = mp ? [...mp.values()].filter(x => x.kind === 'abuse').length : 0;
+  return `<div class="mt-1.5 flex flex-wrap items-center gap-2">${open}${n ? badge('red', `${n} claim${n === 1 ? '' : 's'} also logged before or by others`) : badge('green', 'No repeated claims')}${bad ? badge('red', `${bad} SO not allowed`) : ''}</div>`;
+}
 const MAX_SHEET_ROWS = 3000;
 const SHEET_COLS = [
   ['date', /^date|تاريخ/i], ['user', /^user|specialist|name|اسم/i], ['claim', /asop|claim|مطالب/i], ['region', /region|country|دولة/i],
@@ -1964,7 +2022,7 @@ function fileCheck(r) {
 const linkedSavings = (id) => S.logs.savings.filter(x => x.source === id);
 // Savings and SMO rows that came from a day's sheet.
 const linkedRows = (id) => [...S.logs.savings, ...S.logs.smo].filter(x => x.source === id);
-async function openDaySheet(r) {
+async function openDaySheet(r, marks = APPR.marks.get(r.id)) {
   const mem = S.users.find(u => u.id === r.memberId) || S.team.find(u => u.id === r.memberId);
   const shell = (body) => `
   <div class="fixed inset-0 z-[60] flex items-center justify-center p-4">
@@ -1981,6 +2039,8 @@ async function openDaySheet(r) {
   if (!$('#ctitle')) return;
   if (!sh) { $('#modal').innerHTML = shell('<p class="py-10 text-center text-slate-500">No sheet was saved with this day.</p>'); return; }
   const decCol = sh.head.findIndex(h => /decision/i.test(h));
+  const clCol = sh.head.findIndex(h => /asop|claim/i.test(h));
+  const markOf = (row) => marks && clCol >= 0 ? marks.get(claimKey(row[clCol])) : null;
   const decBadge = (v) => /^approv/i.test(v) ? badge('green', esc(v)) : /^den/i.test(v) ? badge('red', esc(v)) : /^pend/i.test(v) ? badge('amber', esc(v)) : esc(v);
   const sav = linkedSavings(r.id);
   OPEN_SHEET = { r, sh };
@@ -1989,12 +2049,13 @@ async function openDaySheet(r) {
       <div class="mt-3 flex flex-wrap items-center gap-2">${badge('none', `Entered: ${r.cases}`)}${badge(+r.fileClaims === +r.cases ? 'green' : 'red', `Cases in sheet: ${r.fileClaims}`)}
         ${Object.entries(r.fileDecisions || {}).map(([k, n]) => badge('none', `${esc(k)}: ${n}`)).join('')}
         ${r.fileSmo ? badge('none', `SMO: ${r.fileSmo}`) : ''}
+        ${marks ? badge(marks.size ? 'red' : 'green', marks.size ? `${marks.size} repeated claim${marks.size === 1 ? '' : 's'} (in red, at the top)` : 'No repeated claims') : ''}
         ${r.fileSavingsAED ? badge('green', `Savings ${fmtAED(r.fileSavingsAED)}${sav.length ? ` (${sav.length} cases)` : ''}`) : ''}
         <input id="sheet-q" data-input="sheet-q" class="${INPUT} h-8 w-56 ms-auto" placeholder="Search claim, decision…" aria-label="Search the sheet">
         <button type="button" data-action="sheet-download" class="${BTN_O} h-8">${ic('download', 'w-4 h-4')}Download Excel</button></div>
       <div class="mt-4 overflow-auto thin-scroll rounded-lg border border-slate-200 dark:border-slate-800 min-h-0">
-        <table class="min-w-full text-sm"><thead class="${THEAD} sticky top-0"><tr><th class="${TH}">#</th>${sh.head.map(h => `<th class="${TH}">${esc(h)}</th>`).join('')}</tr></thead>
-        <tbody id="sheet-body" class="divide-y divide-slate-100 dark:divide-slate-800">${sh.rows.map((row, i) => `<tr data-q="${esc(row.join(' ').toLowerCase())}"><td class="${TD} text-slate-400 tabnum">${i + 1}</td>${row.map((v, j) => `<td class="${TD}">${j === decCol ? decBadge(v) : esc(v)}</td>`).join('')}</tr>`).join('')}</tbody></table>
+        <table class="min-w-full text-sm"><thead class="${THEAD} sticky top-0"><tr><th class="${TH}">#</th>${sh.head.map(h => `<th class="${TH}">${esc(h)}</th>`).join('')}${marks ? `<th class="${TH}">Repeat check</th>` : ''}</tr></thead>
+        <tbody id="sheet-body" class="divide-y divide-slate-100 dark:divide-slate-800">${sh.rows.map((row, i) => [row, i]).sort((x, y) => (markOf(y[0]) ? 1 : 0) - (markOf(x[0]) ? 1 : 0) || x[1] - y[1]).map(([row, i]) => `<tr data-q="${esc(row.join(' ').toLowerCase())}" class="${markOf(row) ? 'bg-rose-50/70 dark:bg-rose-950/30' : ''}"><td class="${TD} text-slate-400 tabnum">${i + 1}</td>${row.map((v, j) => `<td class="${TD}">${j === decCol ? decBadge(v) : esc(v)}</td>`).join('')}${marks ? `<td class="${TD} text-xs whitespace-normal min-w-[14rem] ${markOf(row) ? 'text-rose-700 dark:text-rose-300 font-medium' : 'text-slate-300'}">${markOf(row) ? esc(markOf(row).text) : '—'}</td>` : ''}</tr>`).join('')}</tbody></table>
       </div>
       ${sh.total > sh.rows.length ? `<p class="mt-2 text-xs text-slate-500">Showing the first ${sh.rows.length} of ${sh.total} rows.</p>` : ''}`);
 }
@@ -2224,9 +2285,9 @@ function viewLog(key) {
   return `
   ${pageHeader(SUBS[S.ui.tab] ? ({ sheets: 'From sheets', other: 'Other logs' }[S.ui.tab] || t(L.title)) : t(L.title), L.subtitle(), memberPicker() + monthPill())}
   <div class="flex flex-wrap gap-2 mb-4">${L.summary(c).join('')}${(() => { const n = rows.filter(r => approvalOf(r) === 'pending').length; return n ? badge('amber', `${n} pending approval`) : ''; })()}</div>
-  ${!isReviewer() ? `<p class="-mt-2 mb-4 text-xs text-slate-500 dark:text-slate-400">New entries wait for approval by a Senior or Team Leader and count toward your score once approved.</p>` : ''}
+  ${!isReviewer() ? `<p class="-mt-2 mb-4 text-xs text-slate-500 dark:text-slate-400">New entries wait for approval by a Senior or Team Leader and count toward your score once approved.</p>` : !isLeader() && id === S.meId ? `<p class="-mt-2 mb-4 text-xs text-slate-500 dark:text-slate-400">Your own entries wait for approval by a Team Leader and count toward your score once approved.</p>` : ''}
   ${L.top ? L.top(id) : ''}
-  ${L.canAdd && !L.canAdd() ? '' : `<form data-form="log" data-log="${key}" class="${CARD} p-4 sm:p-5 mb-6">
+  ${L.canAdd && !L.canAdd() ? '' : !isLeader() && id !== S.meId ? `<p class="${CARD} p-4 mb-6 text-sm text-slate-500 dark:text-slate-400">${ic('info', 'w-4 h-4 inline -mt-0.5 me-1')}You are viewing ${esc(memberById(id)?.name || '')}. Seniors add work for themselves only: pick your own name above to add. You can approve this person's entries in Approvals.</p>` : `<form data-form="log" data-log="${key}" class="${CARD} p-4 sm:p-5 mb-6">
     <p class="text-xs font-semibold uppercase tracking-wider text-brandteal mb-3">${t('Quick Add')}</p>
     <div class="grid sm:grid-cols-2 ${gridCls} gap-3 items-end">
       ${fields.map(field).join('')}${preview}
@@ -2256,9 +2317,13 @@ function viewLog(key) {
    ============================================================ */
 const LOG_TITLES = { productivity: 'Productivity', savings: 'Savings', smo: 'SMO', quality: 'Quality', followups: 'Follow up', learning: 'Learning', system: 'System issue' };
 const isMine = (r) => r.memberId === S.meId;
-const canEdit = (r) => isReviewer() || (isMine(r) && approvalOf(r) === 'pending');
-const canDelete = (r) => !r.source && (isReviewer() || (isMine(r) && approvalOf(r) !== 'approved'));
+// A Team Leader approves anyone's work; a Senior approves Claims Specialists' work, and their own
+// days wait for a Team Leader like everyone else's.
+const canApprove = (r) => isLeader() || (isReviewer() && r.memberId !== S.meId && (personOf(r.memberId)?.role || 'specialist') === 'specialist');
+const canEdit = (r) => canApprove(r) || (isMine(r) && approvalOf(r) === 'pending');
+const canDelete = (r) => !r.source && (canApprove(r) || (isMine(r) && approvalOf(r) !== 'approved'));
 // Pending rows of team members (not the reviewer's own, which are saved approved).
+const approvable = () => pendingAll().filter(x => canApprove(x.r));
 const pendingAll = () => { const out = []; Object.entries(S.logs).forEach(([log, arr]) => arr.forEach(r => { if (approvalOf(r) === 'pending' && !r.source) out.push({ log, r }); })); return out.sort((a, b) => a.r.date.localeCompare(b.r.date)); };
 function describe(log, r) {
   switch (log) {
@@ -2268,14 +2333,14 @@ function describe(log, r) {
     case 'quality': return `${esc(r.claimId)} · ${r.type} · QA ${r.score}% · ${r.status}`;
     case 'followups': return `${esc(r.ref)} · ${r.status}`;
     case 'learning': return `${r.category} · ${fmtNum(r.hours)} h${r.topic ? ' · ' + esc(r.topic) : ''}`;
-    case 'system': return `${r.type} · ${r.minutes} min${r.description ? ' · ' + esc(r.description) : ''}`;
+    case 'system': return `${r.type === 'IT Incident' ? 'System down' : esc(r.type)} · ${r.hours != null ? `${nf1.format(+r.hours)} h (−${nf1.format(r.hours * S.settings.casesPerDownHour)} cases that day)` : `${r.minutes || 0} min`}${r.description ? ' · ' + esc(r.description) : ''}`;
   }
   return '';
 }
 function approvalCell(log, r) {
   const a = approvalOf(r);
   if (r.source && a === 'pending') return `${badge('amber', 'Pending')}<span class="ms-1 text-xs text-slate-500">with the day's sheet</span>`;
-  if (a === 'pending') return isReviewer()
+  if (a === 'pending') return canApprove(r)
     ? `<span class="inline-flex gap-1"><button data-action="approve" data-log="${log}" data-id="${r.id}" class="h-7 px-2.5 rounded-md text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white">Approve</button><button data-action="reject" data-log="${log}" data-id="${r.id}" class="h-7 px-2.5 rounded-md text-xs font-semibold border border-rose-200 text-rose-700 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/40">Reject</button></span>`
     : badge('amber', 'Pending');
   if (a === 'rejected') return `<span title="${esc(r.reason || '')}">${badge('red', 'Rejected')}</span>${r.reason ? `<span class="ms-1 text-xs text-slate-500">${esc(r.reason)}</span>` : ''}`;
@@ -2292,6 +2357,18 @@ function openSheetName(id) {
       <div class="flex justify-end gap-2 pt-1"><button type="button" data-action="modal-close" class="${BTN_O}">Cancel</button><button id="sn-btn" class="${BTN_P} disabled:opacity-60">Save</button></div>
     </form>`, 'max-w-md');
   setTimeout(() => $('#sn-name')?.focus());
+}
+const authText = (u) => u && u.authority != null ? nf0.format(u.authority) : 'Not set';
+function openAuthority(id) {
+  const mem = personOf(id); if (!canEditSheetName(mem)) return;
+  $('#modal').innerHTML = modalShell('Financial authority', `
+    <form data-form="authority" data-id="${mem.id}" class="space-y-4" novalidate>
+      <p class="text-sm text-slate-600 dark:text-slate-300">The highest claim amount <b>${esc(mem.name)}</b> can approve alone, in AED. When a claim is sent for sign-off (SO), the person who signs it off must have a higher authority.</p>
+      <div><label class="${LABEL}" for="au-val">Authority (AED)</label><input id="au-val" name="authority" type="number" min="0" step="1" value="${mem.authority ?? ''}" class="${INPUT}" placeholder="e.g. 5000">
+        <p class="mt-1 text-xs text-slate-500">Leave empty if not set.</p></div>
+      <div class="flex justify-end gap-2 pt-1"><button type="button" data-action="modal-close" class="${BTN_O}">Cancel</button><button class="${BTN_P}">Save</button></div>
+    </form>`, 'max-w-md');
+  setTimeout(() => $('#au-val')?.focus());
 }
 function marketCell(mem) {
   if (!canManage(mem)) return esc(mem.market);
@@ -2318,32 +2395,62 @@ function dupRange() {
   return [`${ym(y, m)}-01`, `${ym(y, m)}-31`, periodLabel()];
 }
 const claimKey = (v) => { const k = String(v ?? '').toUpperCase().replace(/\s+/g, ''); return /[A-Z0-9]{3,}/.test(k) && !/^(N\/?A|NA|NONE|NIL|TBD)$/.test(k) ? k : ''; };
+// Sent for SO: "yes", "no" or "" (blank).
+const soOf = (v) => { const x = String(v ?? '').trim(); return /^y/i.test(x) ? 'yes' : /^n/i.test(x) ? 'no' : ''; };
+// Claim number -> every place it was logged, from a list of saved daily sheets.
+function claimHits(sheets) {
+  const map = new Map();
+  sheets.forEach(sh => {
+    const head = sh.head || [];
+    const ci = head.findIndex(h => /asop|claim/i.test(h)); if (ci < 0) return;
+    const di = head.findIndex(h => /decision/i.test(h));
+    const ni = head.findIndex(h => /comment|note/i.test(h));
+    const si = head.findIndex(h => /sent\s*for\s*s\.?o\b|sign\s*-?\s*off|^s\.?o$/i.test(h));
+    (sh.rows || []).forEach((row, ri) => {
+      const k = claimKey(row[ci]); if (!k) return;
+      if (!map.has(k)) map.set(k, []);
+      map.get(k).push({ entryId: sh.id, uid: sh.uid, date: sh.date, decision: di >= 0 ? String(row[di] ?? '') : '', claim: String(row[ci]).trim(), row: ri + 1, dc: ni >= 0 && /data\s*-?\s*change/i.test(String(row[ni] ?? '')), so: si >= 0 ? soOf(row[si]) : 'none' });
+    });
+  });
+  return map;
+}
+const authOf = (uid) => { const a = personOf(uid)?.authority; return a == null ? null : +a; };
+// A claim logged by two people is a sign-off when one of them sent it for SO ("Yes" or blank)
+// and the other has a higher financial authority. "Yes" with no one higher is not allowed.
+function soCheck(hits) {
+  const uids = [...new Set(hits.map(h => h.uid))]; if (uids.length < 2) return null;
+  let ok = null, unset = false;
+  hits.forEach(a => {
+    if (a.so !== 'yes' && a.so !== '') return;
+    hits.forEach(b => {
+      if (b.uid === a.uid) return;
+      const x = authOf(a.uid), y = authOf(b.uid);
+      if (x == null || y == null) { if (a.so === 'yes') unset = true; return; }
+      if (y > x && !ok) ok = { from: a.uid, by: b.uid };
+    });
+  });
+  if (ok) return { so: 'ok', ...ok };
+  const sender = hits.find(h => h.so === 'yes'); if (!sender) return null;
+  const by = hits.find(h => h.uid !== sender.uid).uid;
+  return { so: unset ? 'unset' : 'abuse', from: sender.uid, by };
+}
+function claimGroups(map) {
+  const groups = [];
+  map.forEach((hits, k) => {
+    if (hits.length < 2) return;
+    hits.sort((a, b) => a.date.localeCompare(b.date) || a.row - b.row);
+    const users = new Set(hits.map(h => h.uid)).size;
+    const so = soCheck(hits);
+    groups.push({ claim: hits[0].claim, key: k, hits, users, type: users > 1 ? (hits.some(h => h.dc) ? 'changed' : 'users') : 'self', last: hits[hits.length - 1].date, ...(so || {}) });
+  });
+  return groups.sort((a, b) => b.last.localeCompare(a.last) || a.key.localeCompare(b.key));
+}
 async function loadDuplicates(key, from, to) {
   DUP = { key, loading: true, error: '', groups: [], sheets: 0 };
   try {
     const sheets = await FB.listSheets(from, to);
     if (DUP.key !== key) return;
-    const map = new Map();
-    sheets.forEach(sh => {
-      const head = sh.head || [];
-      const ci = head.findIndex(h => /asop|claim/i.test(h)); if (ci < 0) return;
-      const di = head.findIndex(h => /decision/i.test(h));
-      const ni = head.findIndex(h => /comment|note/i.test(h));
-      sh.rows.forEach((row, ri) => {
-        const k = claimKey(row[ci]); if (!k) return;
-        if (!map.has(k)) map.set(k, []);
-        map.get(k).push({ entryId: sh.id, uid: sh.uid, date: sh.date, decision: di >= 0 ? String(row[di] ?? '') : '', claim: String(row[ci]).trim(), row: ri + 1, dc: ni >= 0 && /data\s*-?\s*change/i.test(String(row[ni] ?? '')) });
-      });
-    });
-    const groups = [];
-    map.forEach((hits, k) => {
-      if (hits.length < 2) return;
-      hits.sort((a, b) => a.date.localeCompare(b.date) || a.row - b.row);
-      const users = new Set(hits.map(h => h.uid)).size;
-      groups.push({ claim: hits[0].claim, key: k, hits, users, type: users > 1 ? (hits.some(h => h.dc) ? 'changed' : 'users') : 'self', last: hits[hits.length - 1].date });
-    });
-    groups.sort((a, b) => b.last.localeCompare(a.last) || a.key.localeCompare(b.key));
-    DUP = { key, loading: false, error: '', groups, sheets: sheets.length };
+    DUP = { key, loading: false, error: '', groups: claimGroups(claimHits(sheets)), sheets: sheets.length };
   } catch (e) { if (DUP.key === key) DUP = { key, loading: false, error: errText(e), groups: [], sheets: 0 }; }
   if (S.ui.tab === 'duplicates') render();
 }
@@ -2364,6 +2471,25 @@ async function saveSplit(key, keep) {
   try { await (keep === 'all' ? FB.deleteSplit(id) : FB.setSplit(id, data)); toast(keep === 'all' ? `${g.claim} counts for every user again` : `${g.claim} now counts for one user only`, 'success'); }
   catch (e) { setSplits(before); render(); toast(errText(e), 'error'); }
 }
+// Sign-off (SO) report: claims sent for SO by one person and logged again by the one who signed it off.
+// They count for both and are not repeats. "Not allowed": the one who signed off has no higher authority.
+function soSection(list, nameOf) {
+  const nOk = list.filter(g => g.so === 'ok').length, nBad = list.filter(g => g.so === 'abuse').length, nUnset = list.filter(g => g.so === 'unset').length;
+  const st = (g) => g.so === 'ok' ? badge('green', 'Signed off') : g.so === 'abuse' ? badge('red', 'Not allowed: same or lower authority') : badge('amber', 'Authority not set');
+  const au = (uid) => { const a = authOf(uid); return a == null ? '<span class="text-slate-400">not set</span>' : 'AED ' + nf0.format(a); };
+  const hit = (g, uid) => g.hits.find(h => h.uid === uid) || {};
+  const rows = list.slice().sort((a, b) => ({ abuse: 0, unset: 1, ok: 2 }[a.so] - { abuse: 0, unset: 1, ok: 2 }[b.so]) || b.last.localeCompare(a.last)).map(g => `<tr class="align-top ${g.so === 'abuse' ? 'bg-rose-50/70 dark:bg-rose-950/30' : ''}">
+    <td class="${TD} font-semibold tabnum">${esc(g.claim)}</td>
+    <td class="${TD}"><p class="font-medium">${nameOf(g.from)}</p><p class="text-xs text-slate-500">${fmtDate(hit(g, g.from).date)} · Sent for SO: ${hit(g, g.from).so === 'yes' ? 'Yes' : 'blank'} · ${au(g.from)}</p></td>
+    <td class="${TD}"><p class="font-medium">${nameOf(g.by)}</p><p class="text-xs text-slate-500">${fmtDate(hit(g, g.by).date)} · ${au(g.by)}</p></td>
+    <td class="${TD}">${st(g)}</td></tr>`).join('');
+  return `<div class="${CARD} overflow-hidden mt-6">
+    <div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800"><h2 class="font-semibold">Sign-off (SO) report</h2>
+      <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">A claim sent for SO ("Yes", or left blank) and logged again by someone with a higher financial authority is a sign-off: it counts for both and is not a repeat. "Yes" with no one higher is flagged. Set each person's authority in Users &amp; Settings.</p>
+      <div class="mt-3 flex flex-wrap gap-2">${badge('green', `${nOk} signed off`)}${badge(nBad ? 'red' : 'none', `${nBad} not allowed`)}${nUnset ? badge('amber', `${nUnset} authority not set`) : ''}</div></div>
+    ${list.length ? `<div class="overflow-x-auto thin-scroll"><table class="min-w-full text-sm"><thead class="${THEAD}"><tr><th class="${TH}">Claim (ASOP #)</th><th class="${TH}">Sent for SO by</th><th class="${TH}">Signed off by</th><th class="${TH}">Check</th></tr></thead>
+    <tbody class="divide-y divide-slate-100 dark:divide-slate-800">${rows}</tbody></table></div>` : '<p class="px-5 py-8 text-center text-sm text-slate-500">No sign-offs in this period.</p>'}</div>`;
+}
 function viewDuplicates() {
   const [from, to, label] = dupRange();
   const key = `${from}|${to}`;
@@ -2380,7 +2506,8 @@ function viewDuplicates() {
   const head = pageHeader('Duplicate Claims', 'The same claim (ASOP #) logged more than once: by two or more users, or twice by the same user. Visible to the Owner and Team Leaders only.', `<span class="inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-navy/5 dark:bg-white/5 border border-navy/10 dark:border-white/10 text-sm font-semibold text-navy dark:text-slate-200">${ic('calendar', 'w-3.5 h-3.5')}${esc(label)}</span>${scopeSel}`);
   if (DUP.loading || DUP.key !== key) return head + `<div class="${CARD} p-10 text-center text-slate-500">Checking the daily sheets…</div>`;
   if (DUP.error) return head + `<div class="${CARD} p-10 text-center text-rose-600">${esc(DUP.error)}</div>`;
-  const ALL = DUP.groups; const typ = S.ui.dupType || 'all';
+  const ALL = DUP.groups.filter(g => !g.so); const typ = S.ui.dupType || 'all';
+  const soHtml = soSection(DUP.groups.filter(g => g.so), nameOf);
   const G = typ === 'all' ? ALL : ALL.filter(g => g.type === typ);
   // Per user: claims shared with others, how many of them someone else logged on an earlier day,
   // and extra times the user logged a claim they had already logged themselves.
@@ -2402,7 +2529,7 @@ function viewDuplicates() {
     ${statCard('users', 'Claims repeated by the same user', `<span class="${nSelf ? 'text-amber-600 dark:text-amber-400' : ''}">${nSelf}</span>`, 'Same number logged twice or more by one user', '', nSelf ? 'text-amber-700 bg-amber-100 dark:bg-amber-900/40 dark:text-amber-300' : undefined)}
     ${statCard('activity', 'Extra cases counted', G.reduce((s, g) => s + g.hits.length - 1, 0), 'Every time after the first, on the claims shown')}
   </div>`;
-  if (!G.length) return head + cards + `<div class="${CARD} p-10 text-center"><p class="font-semibold text-emerald-700 dark:text-emerald-300">${typ === 'self' ? 'No user logged the same claim twice in this period.' : typ === 'users' ? 'No claim appears under more than one user in this period.' : 'No claim was logged more than once in this period.'}</p><p class="mt-1 text-sm text-slate-500">Only uploaded daily sheets are checked. A different number after "/" is a resubmission and is not a repeat.</p></div>`;
+  if (!G.length) return head + cards + `<div class="${CARD} p-10 text-center"><p class="font-semibold text-emerald-700 dark:text-emerald-300">${typ === 'self' ? 'No user logged the same claim twice in this period.' : typ === 'users' ? 'No claim appears under more than one user in this period.' : 'No claim was logged more than once in this period.'}</p><p class="mt-1 text-sm text-slate-500">Only uploaded daily sheets are checked. A different number after "/" is a resubmission and is not a repeat.</p></div>` + soHtml;
   const perTable = `<div class="${CARD} overflow-hidden mb-6"><div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800"><h2 class="font-semibold">By user</h2>
     <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">"Logged after another user": claims another user had already logged on an earlier day. "Own repeats": extra times the user logged a claim they had already logged.</p></div>
     <div class="overflow-x-auto thin-scroll"><table class="min-w-full text-sm"><thead class="${THEAD}"><tr><th class="${TH}">User</th><th class="${TH}">Shared claims</th><th class="${TH}">Logged after another user</th><th class="${TH}">Own repeats</th></tr></thead>
@@ -2419,17 +2546,69 @@ function viewDuplicates() {
       <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Oldest first under each claim. The full number is compared: a different number after "/" is a resubmission and is not a repeat. A claim can still be worked twice for a real reason: check the sheets before acting.</p></div>
       <input data-input="dup-q" class="${INPUT} h-9 w-60" placeholder="Search claim or user…" aria-label="Search claims"></div>
     <div class="overflow-x-auto thin-scroll"><table class="min-w-full text-sm"><thead class="${THEAD}"><tr><th class="${TH}">Claim (ASOP #)</th><th class="${TH}">Logged by</th><th class="${TH}">Users</th><th class="${TH}">Times</th></tr></thead>
-    <tbody id="dup-body" class="divide-y divide-slate-100 dark:divide-slate-800">${rows}</tbody></table></div></div>`;
+    <tbody id="dup-body" class="divide-y divide-slate-100 dark:divide-slate-800">${rows}</tbody></table></div></div>` + soHtml;
+}
+
+/* ============================================================
+   SHIFT SWAPS — anyone on the roster asks; a Team Leader approves.
+   Approved swaps change both people's roster days, so their required cases follow.
+   ============================================================ */
+const swapName = (uid) => personOf(uid)?.name || RNAME.get(uid) || 'Removed user';
+const codeTxt = (c) => c === undefined ? 'not on roster' : String(c);
+function swapLines(a, b, d1, d2) {
+  return [...new Set([d1, d2 || d1])].sort().map(d => `<p class="tabnum"><b>${fmtDate(d)} ${d.slice(0, 4)}</b>: ${esc(swapName(a))} <span class="font-semibold">${esc(codeTxt(rosterCode(a, d)))}</span> ⇄ ${esc(swapName(b))} <span class="font-semibold">${esc(codeTxt(rosterCode(b, d)))}</span></p>`).join('');
+}
+function swapPreview() {
+  const f = document.querySelector('form[data-form="swap"]'); const box = $('#swap-preview'); if (!f || !box) return;
+  const w = f.elements.with.value, d1 = f.elements.date.value, d2 = f.elements.withDate.value || d1;
+  box.innerHTML = w && d1 ? `<p class="text-xs font-semibold text-slate-500 mb-1">Today the roster says:</p>${swapLines(S.meId, w, d1, d2)}<p class="text-xs text-slate-500 mt-1">Once a Team Leader approves, the two of you trade these days.</p>` : '';
+}
+function swapStatus(x) { return x.status === 'approved' ? badge('green', 'Approved') : x.status === 'rejected' ? badge('red', 'Rejected') : badge('amber', 'Waiting for Team Leader'); }
+function swapRows(list, withActions) {
+  return list.map(x => `<tr class="align-top">
+    <td class="${TD}"><p class="font-medium">${esc(swapName(x.uid))}</p><p class="text-xs text-slate-500">with ${esc(swapName(x.with))}</p></td>
+    <td class="${TD} text-sm">${[...new Set([x.date, x.withDate || x.date])].sort().map(d => `<p class="tabnum">${fmtDate(d)} ${d.slice(0, 4)}</p>`).join('')}<p class="text-xs text-slate-500">${x.withDate && x.withDate !== x.date ? 'Day swap' : 'Shift swap'}</p></td>
+    <td class="${TD} text-xs text-slate-600 dark:text-slate-300 whitespace-normal min-w-[12rem]">${x.codes ? esc(x.codes) : ''}${x.note ? `<p class="mt-1 text-slate-500">“${esc(x.note)}”</p>` : ''}</td>
+    <td class="${TD}">${swapStatus(x)}${x.by ? `<p class="mt-1 text-xs text-slate-500">${esc(x.by)}</p>` : ''}</td>
+    <td class="${TD} text-end whitespace-nowrap">${withActions && x.status === 'pending' && isLeader() ? `<span class="inline-flex gap-1"><button data-action="swap-approve" data-id="${x.id}" class="h-7 px-2.5 rounded-md text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white">Approve</button><button data-action="swap-reject" data-id="${x.id}" class="h-7 px-2.5 rounded-md text-xs font-semibold border border-rose-200 text-rose-700 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-300">Reject</button></span>` : ''}${x.status === 'pending' && x.uid === S.meId ? `<button data-action="swap-cancel" data-id="${x.id}" class="ms-1 h-7 px-2.5 rounded-md text-xs font-semibold border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">Cancel</button>` : ''}</td></tr>`).join('');
+}
+const SWAP_HEAD = () => `<thead class="${THEAD}"><tr>${['People', 'Days', 'Roster before', 'Status', ''].map(h => `<th class="${TH}">${h}</th>`).join('')}</tr></thead>`;
+function viewSwaps() {
+  const mine = RMAP.has(S.meId);
+  const others = [...RNAME.keys()].filter(u => u !== S.meId).sort((a, b) => swapName(a).localeCompare(swapName(b)));
+  const list = SWAPS.filter(x => isLeader() || x.uid === S.meId || x.with === S.meId).slice().sort((a, b) => (b.at || 0) - (a.at || 0));
+  const today = isoDate(asOf());
+  const form = mine ? `<form data-form="swap" class="${CARD} p-4 sm:p-5 mb-6">
+      <p class="text-xs font-semibold uppercase tracking-wider text-brandteal mb-3">Ask for a swap</p>
+      <div class="grid sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+        <div><label class="${LABEL}" for="sw-with">Colleague</label><select id="sw-with" name="with" data-change="swap-form" required class="${INPUT}"><option value="">Choose…</option>${others.map(u => `<option value="${esc(u)}">${esc(swapName(u))}</option>`).join('')}</select></div>
+        <div><label class="${LABEL}" for="sw-date">Day</label><input id="sw-date" name="date" type="date" min="${today}" required data-change="swap-form" class="${INPUT}"></div>
+        <div><label class="${LABEL}" for="sw-date2">Their day <span class="font-normal text-slate-400">(day swap only)</span></label><input id="sw-date2" name="withDate" type="date" min="${today}" data-change="swap-form" class="${INPUT}"></div>
+        <div><label class="${LABEL}" for="sw-note">Note <span class="font-normal text-slate-400">(optional)</span></label><input id="sw-note" name="note" maxlength="200" class="${INPUT}" placeholder="Reason"></div>
+        <button class="${BTN_P}">${ic('swap')}Send request</button>
+      </div>
+      <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">Shift swap: leave “Their day” empty to trade shifts with a colleague on the same day. Day swap: you work their day and they work yours.</p>
+      <div id="swap-preview" class="mt-3 text-sm text-slate-700 dark:text-slate-200"></div>
+    </form>`
+    : `<p class="${CARD} p-4 mb-6 text-sm text-slate-500 dark:text-slate-400">${ic('info', 'w-4 h-4 inline -mt-0.5 me-1')}You are not on a saved roster yet, so you can’t ask for a swap. A Team Leader uploads the roster every month.</p>`;
+  return `${pageHeader('Shift swaps', isLeader() ? 'Swaps between two people on the roster. Approve one and both people’s roster days and required cases change.' : 'Swap a shift or a day with a colleague. A Team Leader approves it, then the roster and your required cases change.')}
+    ${form}
+    <div class="${CARD} overflow-hidden">${list.length ? `<div class="overflow-x-auto thin-scroll"><table class="min-w-full text-sm">${SWAP_HEAD()}<tbody class="divide-y divide-slate-100 dark:divide-slate-800">${swapRows(list, true)}</tbody></table></div>` : '<p class="px-5 py-10 text-center text-sm text-slate-500">No swap requests yet.</p>'}</div>`;
 }
 
 function viewApprovals() {
-  const items = pendingAll().filter(({ r }) => !S.ui.apprWho || r.memberId === S.ui.apprWho);
+  const items = approvable().filter(({ r }) => !S.ui.apprWho || r.memberId === S.ui.apprWho);
+  const prodIds = approvable().filter(x => x.log === 'productivity' && x.r.fileClaims != null).map(x => x.r.id).sort();
+  const akey = prodIds.join(',');
+  if (prodIds.length && APPR.key !== akey && !APPR.loading) { APPR = { key: akey, loading: true, error: '', marks: new Map() }; setTimeout(() => loadApprovalChecks(akey, prodIds)); }
   const who = (id) => (S.users.find(u => u.id === id) || S.team.find(u => u.id === id) || { name: 'Unknown' });
-  const people = [...new Set(pendingAll().map(x => x.r.memberId))];
+  const people = [...new Set(approvable().map(x => x.r.memberId))];
   const right = `<select data-change="appr-who" class="${SELECT_SM}" aria-label="Filter by specialist"><option value="">Everyone</option>${people.map(id => `<option value="${id}" ${S.ui.apprWho === id ? 'selected' : ''}>${esc(who(id).name)}</option>`).join('')}</select>
     ${items.length ? `<button data-action="approve-all" class="${BTN_T}">${ic('check')}Approve all (${items.length})</button>` : ''}`;
+  const swp = isLeader() ? SWAPS.filter(x => x.status === 'pending') : [];
   return `
   ${pageHeader('Approvals', 'Entries added by Claims Specialists wait here. Only approved entries count toward scores.', right)}
+  ${swp.length ? `<div class="${CARD} overflow-hidden mb-6"><div class="px-5 py-4 border-b border-slate-200 dark:border-slate-800"><h2 class="font-semibold">Shift swaps waiting (${swp.length})</h2></div><div class="overflow-x-auto thin-scroll"><table class="min-w-full text-sm">${SWAP_HEAD()}<tbody class="divide-y divide-slate-100 dark:divide-slate-800">${swapRows(swp, true)}</tbody></table></div></div>` : ''}
   <div class="${CARD} overflow-hidden">
     <div class="overflow-x-auto thin-scroll">
       <table class="min-w-full text-sm">
@@ -2439,7 +2618,7 @@ function viewApprovals() {
             <td class="${TD} font-semibold">${esc(who(r.memberId).name)}</td>
             <td class="${TD}"><span class="inline-flex px-2 py-0.5 rounded-md text-xs font-medium bg-brandteal/10 text-brandteal dark:text-teal-300">${LOG_TITLES[log]}</span></td>
             <td class="${TD} tabnum">${fmtDate(r.date)} ${r.date.slice(0, 4)}</td>
-            <td class="${TD} text-slate-600 dark:text-slate-300 whitespace-normal min-w-[16rem]">${describe(log, r)}</td>
+            <td class="${TD} text-slate-600 dark:text-slate-300 whitespace-normal min-w-[16rem]">${describe(log, r)}${log === 'productivity' ? apprCheckCell(r) : ''}</td>
             <td class="${TD}"><input id="reason-${r.id}" class="${INPUT} h-8 w-48" placeholder="Why it was rejected"></td>
             <td class="${TD} text-end">${approvalCell(log, r)}</td></tr>`).join('')
           : `<tr><td colspan="6" class="px-3 py-14 text-center text-slate-500">Nothing waiting for approval. 🎉</td></tr>`}
@@ -2461,8 +2640,8 @@ function usersCard() {
     <p class="text-xs text-slate-500 mb-4">${isOwner()
       ? 'As the Owner you can change anyone\'s role, disable an account (they can no longer open the portal, and you can enable it again) or delete it.'
       : 'You can move people between Claims Specialist and Senior. Only the Owner can manage Team Leaders, or disable and delete accounts.'}</p>
-    <div class="overflow-x-auto"><table class="min-w-full text-sm"><thead><tr class="text-[11px] uppercase tracking-wide text-slate-400">${['Name', 'Email', 'Role', 'Market', 'Name in sheet', ''].map(h => `<th class="text-start font-semibold pb-2 pe-4">${h}</th>`).join('')}</tr></thead><tbody class="divide-y divide-slate-100 dark:divide-slate-800">
-      ${list.map(u => `<tr class="${u.disabled ? 'opacity-60' : ''}"><td class="py-2 pe-4 font-medium whitespace-nowrap">${esc(u.name)}${u.id === S.meId ? ' <span class="text-xs text-slate-400">(you)</span>' : ''}${u.disabled ? ' <span class="ms-1 inline-flex px-1.5 py-0.5 rounded text-[11px] font-semibold bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200">Disabled</span>' : ''}</td><td class="py-2 pe-4 text-slate-500 whitespace-nowrap">${esc(u.email)}</td><td class="py-2 pe-4">${roleCell(u)}</td><td class="py-2 pe-4">${marketCell(u)}</td><td class="py-2 pe-4">${canEditSheetName(u) ? `<button type="button" data-action="edit-sheetname" data-id="${u.id}" class="text-xs text-slate-600 dark:text-slate-300 hover:text-brandteal underline decoration-dotted underline-offset-2 whitespace-nowrap" title="The name written in the User column of this person's daily sheet">${esc(sheetNameOf(u))}</button>` : `<span class="text-xs text-slate-500">${esc(sheetNameOf(u))}</span>`}</td><td class="py-2 text-end whitespace-nowrap">${actions(u)}</td></tr>`).join('')}
+    <div class="overflow-x-auto"><table class="min-w-full text-sm"><thead><tr class="text-[11px] uppercase tracking-wide text-slate-400">${['Name', 'Email', 'Role', 'Market', 'Name in sheet', 'Authority (AED)', ''].map(h => `<th class="text-start font-semibold pb-2 pe-4">${h}</th>`).join('')}</tr></thead><tbody class="divide-y divide-slate-100 dark:divide-slate-800">
+      ${list.map(u => `<tr class="${u.disabled ? 'opacity-60' : ''}"><td class="py-2 pe-4 font-medium whitespace-nowrap">${esc(u.name)}${u.id === S.meId ? ' <span class="text-xs text-slate-400">(you)</span>' : ''}${u.disabled ? ' <span class="ms-1 inline-flex px-1.5 py-0.5 rounded text-[11px] font-semibold bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200">Disabled</span>' : ''}</td><td class="py-2 pe-4 text-slate-500 whitespace-nowrap">${esc(u.email)}</td><td class="py-2 pe-4">${roleCell(u)}</td><td class="py-2 pe-4">${marketCell(u)}</td><td class="py-2 pe-4">${canEditSheetName(u) ? `<button type="button" data-action="edit-sheetname" data-id="${u.id}" class="text-xs text-slate-600 dark:text-slate-300 hover:text-brandteal underline decoration-dotted underline-offset-2 whitespace-nowrap" title="The name written in the User column of this person's daily sheet">${esc(sheetNameOf(u))}</button>` : `<span class="text-xs text-slate-500">${esc(sheetNameOf(u))}</span>`}</td><td class="py-2 pe-4 tabnum">${canEditSheetName(u) ? `<button type="button" data-action="edit-authority" data-id="${u.id}" class="text-xs text-slate-600 dark:text-slate-300 hover:text-brandteal underline decoration-dotted underline-offset-2 whitespace-nowrap" title="Financial authority: the highest amount this person can approve alone">${authText(u)}</button>` : `<span class="text-xs text-slate-500">${authText(u)}</span>`}</td><td class="py-2 text-end whitespace-nowrap">${actions(u)}</td></tr>`).join('')}
     </tbody></table></div></div>`;
 }
 
@@ -2524,13 +2703,17 @@ function exportCSV() {
   let rows, name;
   if (S.ui.tab === 'team' && isReviewer()) {
     const m = S.ui.month;
-    rows = [['Specialist', 'Market', 'Productivity %', 'Cases', 'Approved', 'Pended', 'Denied', 'Savings (AED)', 'SMO', 'Quality %', 'Leakage', 'Disputes >5d', 'Follow-up %', 'Unplanned Days', 'Learning (h)', 'Total Score', 'Status']];
-    S.team.forEach(mem => { const c = calc(mem.id, m, curDay()); rows.push([mem.name, mem.market, p(c.kpi.productivity.pct), c.casesDone, c.dec.approved, c.dec.pended, c.dec.denied, Math.round(c.savingsAED), c.smoCount, p(c.qa), c.leakage, c.overdue, p(c.kpi.followups.pct), c.unplanned, c.hours, p(c.total), STATUS[statusOf(c.total)].label]); });
+    // Cases per country from the daily sheets: only the chosen market, or every country that has cases.
+    const mkSel = S.ui.market && S.ui.market !== 'all' ? S.ui.market : null;
+    const ctys = mkSel ? [mkSel] : CTY_ORDER.filter(cn => S.team.some(mem => marketSlice(mem.id, m, curDay(), cn).cases > 0));
+    rows = [['Specialist', ...ctys.map(cn => `${cn} cases`), 'Productivity %', 'Cases', 'Approved', 'Pended', 'Denied', 'Savings (AED)', 'SMO', 'Quality %', 'Leakage', 'Disputes >5d', 'Follow-up %', 'Unplanned Days', 'Learning (h)', 'Total Score', 'Status']];
+    S.team.forEach(mem => { const c = calc(mem.id, m, curDay()); rows.push([mem.name, ...ctys.map(cn => marketSlice(mem.id, m, curDay(), cn).cases), p(c.kpi.productivity.pct), c.casesDone, c.dec.approved, c.dec.pended, c.dec.denied, Math.round(c.savingsAED), c.smoCount, p(c.qa), c.leakage, c.overdue, p(c.kpi.followups.pct), c.unplanned, c.hours, p(c.total), STATUS[statusOf(c.total)].label]); });
     name = `NEXtCARE_Team_Scorecard_${S.ui.mode === 'day' ? pad(S.ui.day) + '_' : ''}${MONTHS_EN[m]}_${S.ui.year}.csv`;
   } else {
     const id = activeId(); const mem = memberById(id) || { name: SESSION.name };
-    rows = [['Specialist', 'Month', ...KPI_DEFS.map(k => k.label + ' %'), 'Cases Done', 'Approved', 'Pended', 'Denied', 'Savings (AED)', 'SMO', 'Leakage', 'Disputes >5d', 'Learning (h)', 'Active Weight', 'Total Score', 'Status']];
-    MONTHS_EN.forEach((mn, i) => { const c = calc(id, i); rows.push([mem.name, `${mn} ${S.ui.year}`, ...KPI_DEFS.map(k => p(c.kpi[k.key].pct)), c.casesDone, c.dec.approved, c.dec.pended, c.dec.denied, Math.round(c.savingsAED), c.smoCount, c.leakage, c.overdue, c.hours, p(c.activeWeight), p(c.total), STATUS[statusOf(c.total)].label]); });
+    const ctys = CTY_ORDER.filter(cn => MONTHS_EN.some((_, i) => marketSlice(id, i, null, cn).cases > 0));
+    rows = [['Specialist', 'Month', ...KPI_DEFS.map(k => k.label + ' %'), 'Cases Done', ...ctys.map(cn => `${cn} cases`), 'Approved', 'Pended', 'Denied', 'Savings (AED)', 'SMO', 'Leakage', 'Disputes >5d', 'Learning (h)', 'Active Weight', 'Total Score', 'Status']];
+    MONTHS_EN.forEach((mn, i) => { const c = calc(id, i); rows.push([mem.name, `${mn} ${S.ui.year}`, ...KPI_DEFS.map(k => p(c.kpi[k.key].pct)), c.casesDone, ...ctys.map(cn => marketSlice(id, i, null, cn).cases), c.dec.approved, c.dec.pended, c.dec.denied, Math.round(c.savingsAED), c.smoCount, c.leakage, c.overdue, c.hours, p(c.activeWeight), p(c.total), STATUS[statusOf(c.total)].label]); });
     name = `NEXtCARE_Scorecard_${mem.name.replace(/\s+/g, '_')}_${S.ui.year}.csv`;
   }
   const csv = '\uFEFF' + rows.map(r => r.map(q).join(',')).join('\r\n');
@@ -2709,7 +2892,7 @@ document.addEventListener('click', (e) => {
     }
     case 'export-csv': exportCSV(); break;
     case 'approve': case 'reject': {
-      const r = S.logs[el.dataset.log]?.find(x => x.id === el.dataset.id); if (!r || !isReviewer()) break;
+      const r = S.logs[el.dataset.log]?.find(x => x.id === el.dataset.id); if (!r || !canApprove(r)) break;
       const reason = el.dataset.action === 'reject' ? ($('#reason-' + r.id)?.value.trim() || '') : '';
       const patch = { approval: el.dataset.action === 'approve' ? 'approved' : 'rejected', reviewedBy: SESSION.name, reviewedAt: isoDate(new Date()), reason };
       const prev = { approval: r.approval, reviewedBy: r.reviewedBy, reviewedAt: r.reviewedAt, reason: r.reason };
@@ -2721,7 +2904,7 @@ document.addEventListener('click', (e) => {
     }
     case 'approve-all': {
       if (!isReviewer()) break;
-      const top = pendingAll().filter(({ r }) => !S.ui.apprWho || r.memberId === S.ui.apprWho);
+      const top = approvable().filter(({ r }) => !S.ui.apprWho || r.memberId === S.ui.apprWho);
       const items = top.map(x => x.r).concat(...top.filter(x => x.log === 'productivity').map(x => linkedRows(x.r.id).filter(y => approvalOf(y) === 'pending')));
       if (!items.length || !armed(el)) break;
       const patch = { approval: 'approved', reviewedBy: SESSION.name, reviewedAt: isoDate(new Date()), reason: '' };
@@ -2731,6 +2914,20 @@ document.addEventListener('click', (e) => {
     }
     case 'add-member': openAddMember(); break;
     case 'edit-sheetname': openSheetName(el.dataset.id); break;
+    case 'edit-authority': openAuthority(el.dataset.id); break;
+    case 'swap-approve': case 'swap-reject': {
+      const x = SWAPS.find(q => q.id === el.dataset.id); if (!x || !isLeader() || x.status !== 'pending') break;
+      const patch = { status: el.dataset.action === 'swap-approve' ? 'approved' : 'rejected', by: SESSION.name, decidedAt: Date.now() };
+      Object.assign(x, patch); setRosters(ROSTERS); render();
+      persist(FB.updateSwap(x.id, patch), () => { x.status = 'pending'; delete x.by; setRosters(ROSTERS); }).then(ok => ok && toast(patch.status === 'approved' ? 'Swap approved: the roster is updated' : 'Swap rejected', 'success'));
+      break;
+    }
+    case 'swap-cancel': {
+      const x = SWAPS.find(q => q.id === el.dataset.id); if (!x || x.uid !== S.meId || x.status !== 'pending' || !armed(el)) break;
+      const before = SWAPS; SWAPS = SWAPS.filter(q => q !== x); render();
+      persist(FB.deleteSwap(x.id), () => { SWAPS = before; }).then(ok => ok && toast('Swap request cancelled', 'success'));
+      break;
+    }
     case 'modal-close': closeModal(); break;
     case 'toggle-dispute': {
       const r = S.logs.quality.find(x => x.id === el.dataset.id);
@@ -2808,6 +3005,25 @@ document.addEventListener('submit', (e) => {
     const apply = (x) => { if (u) u.sheetName = x; if (tm) tm.sheetName = x; };
     apply(v); save(); closeModal(); render();
     persist(FB.setSheetName(id, v), () => apply(prev)).then(ok => ok && toast(`${(u || tm).name}: name in sheet is now ${v || (u || tm).name}`, 'success'));
+  } else if (kind === 'swap') {
+    const w = fd.with, d1 = fd.date, d2 = fd.withDate || fd.date;
+    if (!w || !d1) { toast('Choose a colleague and a day.', 'warn'); return; }
+    const dates = [...new Set([d1, d2])];
+    if (dates.some(d => rosterCode(S.meId, d) === undefined || rosterCode(w, d) === undefined)) { toast('Both of you must be on the roster for these days.', 'warn'); return; }
+    if (dates.every(d => String(rosterCode(S.meId, d)) === String(rosterCode(w, d)))) { toast('Nothing changes: you both have the same shift on these days.', 'warn'); return; }
+    if (SWAPS.some(x => x.status === 'pending' && x.uid === S.meId && x.with === w && x.date === d1 && (x.withDate || x.date) === d2)) { toast('You already asked for this swap.', 'warn'); return; }
+    const codes = dates.sort().map(d => `${fmtDate(d)}: ${swapName(S.meId)} ${codeTxt(rosterCode(S.meId, d))} ⇄ ${swapName(w)} ${codeTxt(rosterCode(w, d))}`).join(' · ');
+    const data = { uid: S.meId, with: w, date: d1, withDate: d2, note: (fd.note || '').trim().slice(0, 200), status: 'pending', at: Date.now(), codes };
+    const btn = form.querySelector('button:not([type=button])'); if (btn) btn.disabled = true;
+    FB.addSwap(data).then(id => { SWAPS = SWAPS.concat({ id, ...data }); render(); toast('Swap request sent to the Team Leader', 'success'); })
+      .catch(e => { if (btn) btn.disabled = false; toast(errText(e), 'error'); });
+  } else if (kind === 'authority') {
+    const id = form.dataset.id; const u = S.users.find(x => x.id === id); const tm = S.team.find(x => x.id === id);
+    if (!canEditSheetName(u || tm)) return;
+    const v = fd.authority === '' || fd.authority == null ? null : Math.max(0, Math.round(+fd.authority || 0)); const prev = (u || tm).authority ?? null;
+    const apply = (x) => { if (u) u.authority = x; if (tm) tm.authority = x; };
+    apply(v); save(); closeModal(); render();
+    persist(FB.setAuthority(id, v), () => apply(prev)).then(ok => ok && toast(`${(u || tm).name}: financial authority ${v == null ? 'cleared' : 'is now AED ' + nf0.format(v)}`, 'success'));
   } else if (kind === 'member') {
     const err = $('#member-err'); const btn = $('#member-btn');
     const name = (fd.name || '').trim(), email = (fd.email || '').trim(), password = fd.password || '';
@@ -2816,8 +3032,9 @@ document.addEventListener('submit', (e) => {
     if (password.length < 6) { showErr(t('Password must be at least 6 characters.')); return; }
     btn.disabled = true;
     const sheetName = (fd.sheetName || '').trim().slice(0, 120);
-    FB.createMember({ email, password, name, market: fd.market, role: fd.role, sheetName }).then(m => {
-      const u = { id: m.id, name: m.name, market: m.market, email: m.email, role: m.role, sheetName: m.sheetName || '' };
+    const authority = fd.authority === '' || fd.authority == null ? null : Math.max(0, +fd.authority || 0);
+    FB.createMember({ email, password, name, market: fd.market, role: fd.role, sheetName, authority }).then(m => {
+      const u = { id: m.id, name: m.name, market: m.market, email: m.email, role: m.role, sheetName: m.sheetName || '', authority };
       S.users.push(u);
       S.team.push({ ...u }); if (!S.ui.activeMember) S.ui.activeMember = m.id;
       save(); closeModal(); render();
@@ -2825,7 +3042,8 @@ document.addEventListener('submit', (e) => {
     }).catch(e => { btn.disabled = false; showErr(errText(e)); });
   } else if (kind === 'log') {
     const log = form.dataset.log; const L = LOGS[log];
-    const row = { memberId: activeId(), approval: isReviewer() ? 'approved' : 'pending' };
+    const row = { memberId: activeId(), approval: isLeader() ? 'approved' : 'pending' };
+    if (!isLeader() && row.memberId !== S.meId) { toast('Seniors add work for themselves only.', 'warn'); return; }
     if (!row.memberId) { toast(t('Add your first team member to start.'), 'warn'); return; }
     for (const f of formFields(log)) {
       let v = (fd[f.name] ?? '').toString().trim();
@@ -2949,6 +3167,7 @@ document.addEventListener('change', (e) => {
     const d = parseDate(el.value); setPeriod(d.getFullYear(), d.getMonth(), d.getDate()); return;
   }
   if (ch === 'member') { S.ui.activeMember = el.value; save(); render(); return; }
+  if (ch === 'swap-form') { swapPreview(); return; }
   if (ch === 'market') { S.ui.market = el.value; save(); render(); return; }
   if (ch === 'status') { S.ui.status = el.value; save(); render(); return; }
   const commit = () => { save(); setTimeout(render, 0); persist(FB.saveSettings(S.settings)).then(ok => ok && toast(t('Settings saved'), 'success')); };
@@ -3024,7 +3243,7 @@ function boot() {
   let firstAuth = true;
   FB.onAuth(user => {
     const fresh = !firstAuth; firstAuth = false;
-    if (!user) { $('#toasts').innerHTML = ''; DAY_SHEET = null; PROD_DAY_TYPE = 'Work'; USER_MENU = false; DUP = { key: null, loading: false, error: '', groups: [], sheets: 0 }; SESSION = null; CURRENT_USER = null; S.team = []; S.logs = emptyLogs(); PHASE = 'signin'; render(); return; }
+    if (!user) { $('#toasts').innerHTML = ''; DAY_SHEET = null; PROD_DAY_TYPE = 'Work'; USER_MENU = false; DUP = { key: null, loading: false, error: '', groups: [], sheets: 0 }; APPR = { key: null, loading: false, error: '', marks: new Map() }; SESSION = null; CURRENT_USER = null; S.team = []; S.logs = emptyLogs(); PHASE = 'signin'; render(); return; }
     startSession(user, fresh);
   });
 }

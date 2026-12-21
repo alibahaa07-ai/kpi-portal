@@ -78,7 +78,9 @@ const FB = {
     const splits = await getDocs(sq).then(q => q.docs.map(d => ({ id: d.id, ...d.data() }))).catch(() => []);
     // Monthly shift rosters uploaded by a Team Leader (who works which day).
     const rosters = await getDocs(collection(db, 'rosters')).then(q => q.docs.map(d => ({ id: d.id, ...d.data() }))).catch(() => []);
-    return { users, team, entries, splits, rosters, settings: st.exists() ? st.data() : null };
+    // Shift swap requests between two people on the roster.
+    const swaps = await getDocs(collection(db, 'swaps')).then(q => q.docs.map(d => ({ id: d.id, ...d.data() }))).catch(() => []);
+    return { users, team, entries, splits, rosters, swaps, settings: st.exists() ? st.data() : null };
   },
 
   // A Productivity day is stored as "<uid>_<date>", so the database holds at most one per user and date.
@@ -91,12 +93,15 @@ const FB = {
   deleteEntry(id) { return deleteDoc(doc(db, 'entries', id)); },
   saveRoster(id, data) { return setDoc(doc(db, 'rosters', id), data); },
   deleteRoster(id) { return deleteDoc(doc(db, 'rosters', id)); },
+  async addSwap(data) { return (await addDoc(collection(db, 'swaps'), data)).id; },
+  updateSwap(id, patch) { return updateDoc(doc(db, 'swaps', id), patch); },
+  deleteSwap(id) { return deleteDoc(doc(db, 'swaps', id)); },
   setSplit(id, data) { return setDoc(doc(db, 'claimSplits', id), data); },
   deleteSplit(id) { return deleteDoc(doc(db, 'claimSplits', id)); },
   saveSettings(s) { return setDoc(doc(db, 'settings', 'global'), s); },
 
   // Creates the login on a separate app instance so the team leader stays signed in.
-  async createMember({ email, password, name, market, role, sheetName = '' }) {
+  async createMember({ email, password, name, market, role, sheetName = '', authority = null }) {
     const sec = initializeApp(config, 'create-' + Date.now());
     try {
       const a2 = getAuth(sec);
@@ -104,7 +109,7 @@ const FB = {
       const cred = await createUserWithEmailAndPassword(a2, email, password);
       const uid = cred.user.uid;
       await signOut(a2);
-      const data = { name, email, market, role, sheetName, mustChangePassword: true };
+      const data = { name, email, market, role, sheetName, authority, mustChangePassword: true };
       await setDoc(doc(db, 'users', uid), data);
       return { id: uid, ...data };
     } finally { await deleteApp(sec); }
@@ -113,6 +118,7 @@ const FB = {
   setRole(uid, role) { return updateDoc(doc(db, 'users', uid), { role }); },
   setMarket(uid, market) { return updateDoc(doc(db, 'users', uid), { market }); },
   setSheetName(uid, sheetName) { return updateDoc(doc(db, 'users', uid), { sheetName }); },
+  setAuthority(uid, authority) { return updateDoc(doc(db, 'users', uid), { authority }); },
   setDisabled(uid, disabled) { return updateDoc(doc(db, 'users', uid), { disabled }); },
   async updateMany(ids, patch) {
     for (let i = 0; i < ids.length; i += 400) {

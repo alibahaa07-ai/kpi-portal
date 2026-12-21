@@ -13,6 +13,9 @@ service cloud.firestore {
     // Owner, team leaders and seniors review (approve or reject) specialists' entries.
     function isReviewer() { return isLeader() || (isMember() && role() == 'senior'); }
     function staffRole(r) { return r == 'specialist' || r == 'senior'; }
+    // A Senior reviews Claims Specialists' work only; their own work waits for a Team Leader.
+    function roleOf(uid) { return get(/databases/$(database)/documents/users/$(uid)).data.role; }
+    function canReview(ownerUid) { return isLeader() || (isMember() && role() == 'senior' && ownerUid != request.auth.uid && roleOf(ownerUid) == 'specialist'); }
 
     // Marks the owner. Can be created once, never changed.
     match /config/admin {
@@ -35,9 +38,9 @@ service cloud.firestore {
       allow update: if (isOwner() && uid != request.auth.uid)
         || (isLeader() && uid != request.auth.uid
             && staffRole(resource.data.role) && staffRole(request.resource.data.role)
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'name', 'market', 'sheetName']))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['role', 'name', 'market', 'sheetName', 'authority']))
         || (isOwner() && uid == request.auth.uid
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sheetName']))
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['sheetName', 'authority']))
         || (signedIn() && request.auth.uid == uid
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['mustChangePassword'])
             && request.resource.data.mustChangePassword == false);
@@ -57,6 +60,14 @@ service cloud.firestore {
       allow write: if isLeader();
     }
 
+    // Shift swap requests: the person asking creates it; a Team Leader approves or rejects it.
+    match /swaps/{id} {
+      allow read: if isMember();
+      allow create: if isMember() && request.resource.data.uid == request.auth.uid && request.resource.data.status == 'pending';
+      allow update: if isLeader();
+      allow delete: if isLeader() || (isMember() && resource.data.uid == request.auth.uid && resource.data.status == 'pending');
+    }
+
     match /settings/{id} {
       allow read: if isMember();
       allow write: if isLeader();
@@ -71,15 +82,15 @@ service cloud.firestore {
     match /entries/{id} {
       allow read: if isReviewer() || (isMember() && resource.data.uid == request.auth.uid);
       allow create: if (request.resource.data.get('log', '') != 'productivity' || id == dayId(request.resource.data))
-        && (isReviewer()
+        && (isLeader()
           || (isMember() && request.resource.data.uid == request.auth.uid && request.resource.data.approval == 'pending'));
-      allow update: if isReviewer()
+      allow update: if canReview(resource.data.uid)
         || (isMember() && resource.data.uid == request.auth.uid
             && resource.data.get('approval', 'approved') == 'pending'
             && resource.data.get('log', '') != 'productivity'
             && request.resource.data.uid == request.auth.uid
             && request.resource.data.approval == 'pending');
-      allow delete: if isReviewer()
+      allow delete: if canReview(resource.data.uid)
         || (isMember() && resource.data.uid == request.auth.uid
             && resource.data.get('approval', 'approved') != 'approved');
     }
@@ -88,11 +99,11 @@ service cloud.firestore {
     match /sheets/{id} {
       function entryAfter() { return /databases/$(database)/documents/entries/$(id); }
       allow read: if isReviewer() || (isMember() && resource.data.uid == request.auth.uid);
-      allow create: if isReviewer()
+      allow create: if isLeader()
         || (isMember() && request.resource.data.uid == request.auth.uid
             && existsAfter(entryAfter()) && getAfter(entryAfter()).data.uid == request.auth.uid);
-      allow update: if isReviewer();
-      allow delete: if isReviewer()
+      allow update: if canReview(resource.data.uid);
+      allow delete: if canReview(resource.data.uid)
         || (isMember() && resource.data.uid == request.auth.uid && !existsAfter(entryAfter()));
     }
   }
