@@ -3621,7 +3621,8 @@ async function reloadData(profile) {
   const d = await FB.loadAll(profile, S.ui.year, isReviewer(), OWNER_UID);
   LOADED = isReviewer() ? new Set([S.ui.year]) : 'all';
   const pick = (u) => ({ id: u.id, name: u.name || u.email, market: u.market || 'UAE', email: u.email || '', role: u.role, disabled: !!u.disabled, sheetName: u.sheetName || '', authority: u.authority == null || u.authority === '' ? null : +u.authority });
-  S.team = d.team.map(pick);
+  // Team Leaders have no numbers to hit, so they are kept off the team and its totals.
+  S.team = d.team.filter(u => u.role !== 'leader').map(pick);
   S.users = d.users.map(pick);
   S.settings = d.settings ? { ...clone(DEFAULT_SETTINGS), ...d.settings } : clone(DEFAULT_SETTINGS);
   S.logs = emptyLogs();
@@ -6077,7 +6078,7 @@ document.addEventListener('click', (e) => {
       if (!u.disabled && !armed(el)) break;
       const apply = (v) => {
         u.disabled = v;
-        S.team = v ? S.team.filter(x => x.id !== id) : (S.team.some(x => x.id === id) ? S.team : [...S.team, { ...u }]);
+        S.team = v || u.role === 'leader' ? S.team.filter(x => x.id !== id) : (S.team.some(x => x.id === id) ? S.team : [...S.team, { ...u }]);
         if (!S.team.find(x => x.id === S.ui.activeMember)) S.ui.activeMember = S.team[0]?.id || null;
       };
       const to = !u.disabled;
@@ -6274,7 +6275,7 @@ document.addEventListener('submit', (e) => {
     FB.createMember({ email, password, name, market: fd.market, role: fd.role, sheetName, authority }).then(m => {
       const u = { id: m.id, name: m.name, market: m.market, email: m.email, role: m.role, sheetName: m.sheetName || '', authority };
       S.users.push(u);
-      S.team.push({ ...u }); if (!S.ui.activeMember) S.ui.activeMember = m.id;
+      if (u.role !== 'leader') { S.team.push({ ...u }); if (!S.ui.activeMember) S.ui.activeMember = m.id; }
       save(); closeModal(); render();
       toast(`${t('Account created')}: ${email}. They will set their own password at first sign-in.`, 'success');
     }).catch(e => { btn.disabled = false; showErr(errText(e)); });
@@ -6389,7 +6390,13 @@ document.addEventListener('change', (e) => {
     const u = S.users.find(x => x.id === id); const tm = S.team.find(x => x.id === id);
     if (!canManage(u || tm) || !assignableRoles().some(([v]) => v === role)) { render(); return; }
     const prev = (u || tm).role;
-    const apply = (rl) => { if (u) u.role = rl; if (tm) tm.role = rl; };
+    const apply = (rl) => {
+      if (u) u.role = rl; if (tm) tm.role = rl;
+      const src = u || tm;
+      if (rl === 'leader') S.team = S.team.filter(x => x.id !== id);
+      else if (!S.team.some(x => x.id === id) && !src.disabled) S.team = [...S.team, { ...src, role: rl }];
+      if (!S.team.find(x => x.id === S.ui.activeMember)) S.ui.activeMember = S.team[0]?.id || null;
+    };
     apply(role); save(); render();
     persist(FB.setRole(id, role), () => apply(prev)).then(ok => ok && toast(`${(u || tm).name} is now ${roleLabel(role)}`, 'success'));
     return;
