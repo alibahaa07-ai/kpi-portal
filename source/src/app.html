@@ -459,8 +459,9 @@ function rosterTarget(mid, date) {
 }
 const dayTarget = (r) => rosterCode(r.memberId, r.date) !== undefined ? rosterTarget(r.memberId, r.date) : (() => { const b = baseTarget(r); return b ? Math.max(0, b - downCut(r.memberId, r.date)) : 0; })();
 // The month's roster figures for one person: required for the whole month and up to today.
+const isLeaderId = (id) => (S.users.find(u => u.id === id) || {}).role === 'leader';
 function rosterMonth(mid, m, d = null) {
-  if (!hasRoster(mid, S.ui.year, m)) return null;
+  if (isLeaderId(mid) || !hasRoster(mid, S.ui.year, m)) return null;
   const pre = `${S.ui.year}-${pad(m + 1)}`, today = isoDate(asOf());
   let days = 0, month = 0, due = 0, off = 0, leave = 0, dueDays = 0;
   RMAP.get(mid).forEach((c, date) => {
@@ -1325,7 +1326,7 @@ function rosterTable(r, editable) {
     const who = editable ? `<select data-change="roster-match" data-i="${i}" class="${SELECT_SM} ${pp.uid ? '' : 'border-amber-400 text-amber-700 dark:text-amber-300'}"><option value="">— Not on the portal —</option>${staff.map(u => `<option value="${esc(u.id)}" ${pp.uid === u.id ? 'selected' : ''} ${pp.uid !== u.id && used.has(u.id) ? 'disabled' : ''}>${esc(u.name)}</option>`).join('')}</select>`
       : pp.uid ? esc(memberById(pp.uid)?.name || (S.users.find(u => u.id === pp.uid) || {}).name || 'Removed user') : badge('amber', 'Not matched');
     return `<tr class="${pp.uid ? '' : 'bg-amber-50/60 dark:bg-amber-950/20'}"><td class="${TD} font-medium">${esc(pp.name)}${pp.short ? ` <span class="text-xs text-slate-400">${esc(pp.short)}</span>` : ''}${nSw ? ` ${badge('none', `${nSw} day${nSw === 1 ? '' : 's'} swapped`)}` : ''}</td><td class="${TD}">${who}</td>
-      <td class="${TD} tabnum font-semibold">${n.work}</td><td class="${TD} tabnum font-bold">${nf0.format(n.work * S.settings.dailyProductivityTarget)}</td><td class="${TD} tabnum">${n.off}</td><td class="${TD} tabnum">${n.leave}</td></tr>`; }).join('');
+      <td class="${TD} tabnum font-semibold">${n.work}</td><td class="${TD} tabnum font-bold">${pp.uid && isLeaderId(pp.uid) ? badge('none', 'Team Leader · no target') : nf0.format(n.work * S.settings.dailyProductivityTarget)}</td><td class="${TD} tabnum">${n.off}</td><td class="${TD} tabnum">${n.leave}</td></tr>`; }).join('');
   const other = new Set(); r.people.forEach(pp => Object.keys(pp.days).forEach(d => { if (!d.startsWith(r.id)) other.add(d.slice(0, 7)); }));
   return `<div class="overflow-x-auto thin-scroll"><table class="min-w-full text-sm"><thead class="${THEAD}"><tr>${['Name in roster', 'Portal user', `Shift days (${label})`, 'Required cases', 'Off', 'Leave / other'].map(h => `<th class="${TH}">${h}</th>`).join('')}</tr></thead>
     <tbody class="divide-y divide-slate-100 dark:divide-slate-800">${body}</tbody></table></div>
