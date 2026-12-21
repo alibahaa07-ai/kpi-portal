@@ -396,7 +396,7 @@ async function reloadData(profile) {
   if (isReviewer() && !S.team.find(m => m.id === S.ui.activeMember)) S.ui.activeMember = (S.team.find(m => m.id === S.meId) || S.team[0])?.id || null;
   // A Senior adds work only for themselves, so they start on their own page.
   if (isReviewer() && !isLeader() && S.team.some(m => m.id === S.meId)) S.ui.activeMember = S.meId;
-  if ((!isReviewer() && ['team', 'approvals'].includes(S.ui.tab)) || (!isLeader() && ['settings', 'analytics', 'duplicates', 'roster'].includes(S.ui.tab))) S.ui.tab = 'dashboard';
+  if ((!isReviewer() && ['team', 'approvals'].includes(S.ui.tab)) || (!isLeader() && ['settings', 'analytics', 'duplicates', 'roster', 'overtime'].includes(S.ui.tab))) S.ui.tab = 'dashboard';
   _asOf = null;
 }
 
@@ -847,6 +847,7 @@ const NAV = [
   { group: 'Review', items: [
     { id: 'approvals', label: 'Approvals', icon: 'inbox', reviewerOnly: true },
     { id: 'duplicates', label: 'Duplicate Claims', icon: 'copy', leaderOnly: true },
+    { id: 'overtime', label: 'Overtime (cases)', icon: 'clock', leaderOnly: true },
   ] },
   { group: 'Admin', items: [{ id: 'roster', label: 'Roster', icon: 'calendar', leaderOnly: true }, { id: 'settings', label: 'Users & Settings', icon: 'cog', leaderOnly: true }] },
 ];
@@ -1021,7 +1022,7 @@ function viewShell() {
 }
 
 function viewTab() {
-  if (isReviewer() && !S.team.length && !['team', 'settings', 'approvals', 'duplicates', 'roster', 'swaps'].includes(S.ui.tab)) {
+  if (isReviewer() && !S.team.length && !['team', 'settings', 'approvals', 'duplicates', 'roster', 'swaps', 'overtime'].includes(S.ui.tab)) {
     return `<div class="${CARD} p-10 text-center max-w-lg mx-auto mt-10"><span class="mx-auto w-12 h-12 rounded-full bg-brandteal/10 text-brandteal flex items-center justify-center">${ic('users', 'w-6 h-6')}</span>
       <p class="mt-4 font-semibold">${t('Add your first team member to start.')}</p>${isLeader() ? `<button data-action="add-member" class="${BTN_T} mt-4">${t('+ Add Team Member')}</button>` : ''}</div>`;
   }
@@ -1036,6 +1037,7 @@ function viewTab() {
     case 'settings': return isLeader() ? viewSettings() : viewDashboard();
     case 'duplicates': return isLeader() ? viewDuplicates() : viewDashboard();
     case 'roster': return isLeader() ? viewRoster() : viewDashboard();
+    case 'overtime': return isLeader() ? viewOvertime() : viewDashboard();
     case 'swaps': return viewSwaps();
     default: return LOGS[S.ui.tab] ? viewLog(S.ui.tab) : viewDashboard();
   }
@@ -2588,6 +2590,52 @@ function swapRows(list, withActions) {
     <td class="${TD} text-end whitespace-nowrap">${withActions && x.status === 'pending' && isLeader() ? `<span class="inline-flex gap-1"><button data-action="swap-approve" data-id="${x.id}" class="h-7 px-2.5 rounded-md text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white">Approve</button><button data-action="swap-reject" data-id="${x.id}" class="h-7 px-2.5 rounded-md text-xs font-semibold border border-rose-200 text-rose-700 hover:bg-rose-50 dark:border-rose-900 dark:text-rose-300">Reject</button></span>` : ''}${x.status === 'pending' && x.uid === S.meId ? `<button data-action="swap-cancel" data-id="${x.id}" class="ms-1 h-7 px-2.5 rounded-md text-xs font-semibold border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300">Cancel</button>` : ''}</td></tr>`).join('');
 }
 const SWAP_HEAD = () => `<thead class="${THEAD}"><tr>${['People', 'Days', 'Roster before', 'Status', ''].map(h => `<th class="${TH}">${h}</th>`).join('')}</tr></thead>`;
+// ---------- Overtime by cases (Team Leader) ----------
+// An approved day with more cases than required: the extra cases are overtime.
+// A day the roster has off (or no target) counts every case as overtime.
+function otRange() {
+  if ((S.ui.otScope || 'period') === 'year') return [`${S.ui.year}-01-01`, `${S.ui.year}-12-31`, `Whole year ${S.ui.year}`];
+  const [f, t2] = periodBounds(); return [f, t2, periodLabel()];
+}
+function overtimeRows(from, to) {
+  const out = [];
+  S.team.forEach(mem => S.logs.productivity.filter(r => r.memberId === mem.id && r.date >= from && r.date <= to && counts(r)).forEach(r => {
+    const done = casesOf(r); if (!done) return;
+    const target = Math.ceil(dayTarget(r)); const extra = done - target; if (extra <= 0) return;
+    const code = rosterCode(mem.id, r.date);
+    out.push({ date: r.date, mem, shift: code !== undefined ? String(code) : r.dayType || '', target, done, extra, offDay: !target });
+  }));
+  return out.sort((a, b) => a.date.localeCompare(b.date) || a.mem.name.localeCompare(b.mem.name));
+}
+function viewOvertime() {
+  const [from, to, label] = otRange(); const rows = overtimeRows(from, to);
+  const total = sum(rows, r => r.extra);
+  const per = new Map(); rows.forEach(r => { const x = per.get(r.mem.id) || { mem: r.mem, days: 0, extra: 0, off: 0 }; x.days++; x.extra += r.extra; if (r.offDay) x.off++; per.set(r.mem.id, x); });
+  const people = [...per.values()].sort((a, b) => b.extra - a.extra);
+  const scope = S.ui.otScope || 'period';
+  const seg = (v, l) => `<button data-action="ot-scope" data-v="${v}" class="h-9 px-3 text-sm font-semibold ${scope === v ? 'bg-navy text-white' : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'}">${l}</button>`;
+  const right = `<div class="inline-flex rounded-lg border border-slate-200 dark:border-slate-700 overflow-hidden">${seg('period', periodLabel())}${seg('year', `Year ${S.ui.year}`)}</div>
+    <button data-action="export-csv" class="${BTN_O} h-9" ${rows.length ? '' : 'disabled'}>${ic('download')}Export sheet</button>`;
+  const max = Math.max(1, ...people.map(x => x.extra));
+  const summary = people.map(x => `<tr><td class="${TD} font-medium">${esc(x.mem.name)}</td><td class="${TD} tabnum">${x.days}${x.off ? ` <span class="text-xs text-slate-400">(${x.off} off day${x.off === 1 ? '' : 's'})</span>` : ''}</td>
+      <td class="${TD} w-1/2"><div class="flex items-center gap-3"><div class="flex-1 h-2 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"><div class="h-full rounded-full bg-brandteal" style="width:${x.extra / max * 100}%"></div></div><b class="tabnum w-14 text-end">${nf0.format(x.extra)}</b></div></td></tr>`).join('');
+  const detail = rows.map(r => `<tr><td class="${TD} tabnum">${fmtDate(r.date)}</td><td class="${TD} font-medium">${esc(r.mem.name)}</td><td class="${TD}">${esc(r.shift)}${r.offDay ? ' ' + badge('none', 'Off day') : ''}</td>
+      <td class="${TD} tabnum">${nf0.format(r.target)}</td><td class="${TD} tabnum">${nf0.format(r.done)}</td><td class="${TD} tabnum font-bold text-brandteal">+${nf0.format(r.extra)}</td></tr>`).join('');
+  const table = (head, body, empty) => `<div class="overflow-x-auto thin-scroll"><table class="min-w-full text-sm"><thead class="${THEAD}"><tr>${head.map(h => `<th class="${TH}">${h}</th>`).join('')}</tr></thead>
+      <tbody class="divide-y divide-slate-100 dark:divide-slate-800">${body || `<tr><td colspan="${head.length}" class="px-3 py-10 text-center text-slate-500">${empty}</td></tr>`}</tbody></table></div>`;
+  return `${pageHeader('Overtime (cases)', `Cases above each day's required number, on approved days · ${label}`, right)}
+    <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-6">
+      ${statCard('clock', 'Overtime cases', nf0.format(total), label)}
+      ${statCard('users', 'People with overtime', nf0.format(people.length), `of ${S.team.length} on the team`)}
+      ${statCard('calendar', 'Days with overtime', nf0.format(rows.length), `${rows.filter(r => r.offDay).length} on off days`)}
+    </div>
+    <div class="${CARD} mb-6"><div class="px-5 py-4 border-b border-slate-100 dark:border-slate-800"><h2 class="font-semibold">By person</h2></div>
+      ${table(['User', 'Days', 'Overtime cases'], summary, 'No overtime in this period.')}</div>
+    <div class="${CARD}"><div class="px-5 py-4 border-b border-slate-100 dark:border-slate-800"><h2 class="font-semibold">By day</h2>
+      <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">Required = the day's target after half days, approved leave and system downtime. Days waiting for approval are not counted yet.</p></div>
+      ${table(['Date', 'User', 'Shift', 'Required', 'Done', 'Overtime'], detail, 'No overtime in this period.')}</div>`;
+}
+
 function viewSwaps() {
   const mine = RMAP.has(S.meId);
   const others = [...RNAME.keys()].filter(u => u !== S.meId).sort((a, b) => swapName(a).localeCompare(swapName(b)));
@@ -2716,7 +2764,11 @@ function exportCSV() {
   const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const p = (v) => v == null ? '' : (v * 100).toFixed(1) + '%';
   let rows, name;
-  if (S.ui.tab === 'team' && isReviewer()) {
+  if (S.ui.tab === 'overtime' && isLeader()) {
+    const [from, to, label] = otRange();
+    rows = [['Date', 'User', 'Shift', 'Required cases', 'Cases done', 'Overtime cases'], ...overtimeRows(from, to).map(r => [r.date, r.mem.name, r.shift + (r.offDay ? ' (off day)' : ''), r.target, r.done, r.extra])];
+    name = `NEXtCARE_Overtime_Cases_${label.replace(/[^A-Za-z0-9]+/g, '_')}.csv`;
+  } else if (S.ui.tab === 'team' && isReviewer()) {
     const m = S.ui.month;
     // Cases per country from the daily sheets: only the chosen market, or every country that has cases.
     const mkSel = S.ui.market && S.ui.market !== 'all' ? S.ui.market : null;
@@ -2873,6 +2925,7 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'go-home': S.ui.tab = homeTab(); S.ui.drawer = false; save(); render(); window.scrollTo({ top: 0 }); break;
+    case 'ot-scope': S.ui.otScope = el.dataset.v; save(); render(); break;
     case 'nav': if (el.dataset.tab === 'duplicates') DUP.key = null; goTab(el.dataset.tab); S.ui.drawer = false; save(); render(); window.scrollTo({ top: 0 }); break;
     case 'sub': S.ui.sub = { ...(S.ui.sub || {}), [el.dataset.page]: el.dataset.sub }; save(); render(); break;
     case 'drawer-open': S.ui.drawer = true; render(); break;
