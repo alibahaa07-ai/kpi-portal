@@ -2564,6 +2564,41 @@ function soSection(list, nameOf) {
     ${list.length ? `<div class="overflow-x-auto thin-scroll"><table class="min-w-full text-sm"><thead class="${THEAD}"><tr><th class="${TH}">Claim (ASOP #)</th><th class="${TH}">Sent for SO by</th><th class="${TH}">Signed off by</th><th class="${TH}">Check</th></tr></thead>
     <tbody class="divide-y divide-slate-100 dark:divide-slate-800">${rows}</tbody></table></div>` : '<p class="px-5 py-8 text-center text-sm text-slate-500">No sign-offs in this period.</p>'}</div>`;
 }
+// Duplicates and sign-offs after the Show and User filters (used by the page and its exports).
+function dupLists() {
+  const uid = S.ui.dupUser || 'all', typ = S.ui.dupType || 'all';
+  const mine = (g) => uid === 'all' || g.hits.some(h => h.uid === uid);
+  const ALL = DUP.groups.filter(g => !g.so && mine(g));
+  return { ALL, G: typ === 'all' ? ALL : ALL.filter(g => g.type === typ), SO: DUP.groups.filter(g => g.so && (uid === 'all' || g.from === uid || g.by === uid)) };
+}
+const dupName = (uid) => (S.users.find(u => u.id === uid) || S.team.find(u => u.id === uid))?.name || 'Removed user';
+function downloadCSV(rows, name) {
+  const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const csv = '\uFEFF' + rows.map(r => r.map(q).join(',')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+  a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  toast(`Exported ${name}`, 'success');
+}
+function exportDup(kind) {
+  const [, , label] = dupRange(); const { G, SO } = dupLists();
+  const who = S.ui.dupUser && S.ui.dupUser !== 'all' ? '_' + dupName(S.ui.dupUser).replace(/[^A-Za-z0-9]+/g, '_') : '';
+  const tag = label.replace(/[^A-Za-z0-9]+/g, '_') + who;
+  const typeOf = (g) => g.type === 'changed' ? 'Data changed by another user' : g.type === 'users' ? 'Between users' : 'Same user';
+  const appr = (id) => { const r = S.logs.productivity.find(x => x.id === id); return !r ? '' : r.approval === 'pending' ? 'Waiting approval' : r.approval === 'rejected' ? 'Rejected' : 'Approved'; };
+  if (kind === 'so') {
+    const hit = (g, uid) => g.hits.find(h => h.uid === uid) || {};
+    const au = (uid) => authOf(uid) ?? 'not set';
+    downloadCSV([['Claim (ASOP #)', 'Sent for SO by', 'Date', 'Sent for SO', 'Authority (AED)', 'Signed off by', 'Date', 'Authority (AED)', 'Check'],
+      ...SO.map(g => [g.claim, dupName(g.from), hit(g, g.from).date, hit(g, g.from).so === 'yes' ? 'Yes' : 'blank', au(g.from), dupName(g.by), hit(g, g.by).date, au(g.by),
+        g.so === 'ok' ? 'Signed off' : g.so === 'abuse' ? 'Not allowed: same or lower authority' : 'Authority not set'])], `NEXtCARE_Sign_offs_${tag}.csv`);
+  } else {
+    const rows = [['Claim (ASOP #)', 'Type', 'Users', 'Times', '#', 'User', 'Date', 'Sheet row', 'Decision', 'Data changed', 'Day status']];
+    G.forEach(g => g.hits.forEach((h, i) => rows.push([g.claim, typeOf(g), g.users, g.hits.length, i + 1, dupName(h.uid), h.date, h.row, h.decision || '', h.dc ? 'Yes' : '', appr(h.entryId)])));
+    downloadCSV(rows, `NEXtCARE_Duplicate_Claims_${tag}.csv`);
+  }
+}
 function viewDuplicates() {
   const [from, to, label] = dupRange();
   const key = `${from}|${to}`;
@@ -2576,13 +2611,16 @@ function viewDuplicates() {
     <select data-change="dup-scope" class="${SELECT_SM} font-semibold">${DUP_SCOPES.map(([v, l]) => `<option value="${v}" ${(S.ui.dupScope || 'period') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
     <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">Show
     <select data-change="dup-type" class="${SELECT_SM} font-semibold">${DUP_TYPES.map(([v, l]) => `<option value="${v}" ${(S.ui.dupType || 'all') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-    <button type="button" data-action="dup-refresh" class="${BTN_O} h-9">Refresh</button>`;
+    <label class="inline-flex items-center gap-2 text-xs font-medium text-slate-500 dark:text-slate-400">User
+    <select data-change="dup-user" class="${SELECT_SM} font-semibold"><option value="all">All users</option>${[...new Set(DUP.groups.flatMap(g => g.hits.map(h => h.uid)))].map(u => [u, dupName(u)]).sort((a, b) => a[1].localeCompare(b[1])).map(([u, n]) => `<option value="${esc(u)}" ${S.ui.dupUser === u ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>
+    <button type="button" data-action="dup-refresh" class="${BTN_O} h-9">Refresh</button>
+    <button type="button" data-action="dup-export" data-kind="dup" class="${BTN_O} h-9">${ic('download')}Export duplicates</button>
+    <button type="button" data-action="dup-export" data-kind="so" class="${BTN_O} h-9">${ic('download')}Export sign-offs</button>`;
   const head = pageHeader('Duplicate Claims', 'The same claim (ASOP #) logged more than once: by two or more users, or twice by the same user. Visible to the Owner and Team Leaders only.', `<span class="inline-flex items-center gap-1.5 h-9 px-3 rounded-full bg-navy/5 dark:bg-white/5 border border-navy/10 dark:border-white/10 text-sm font-semibold text-navy dark:text-slate-200">${ic('calendar', 'w-3.5 h-3.5')}${esc(label)}</span>${scopeSel}`);
   if (DUP.loading || DUP.key !== key) return head + `<div class="${CARD} p-10 text-center text-slate-500">Checking the daily sheets…</div>`;
   if (DUP.error) return head + `<div class="${CARD} p-10 text-center text-rose-600">${esc(DUP.error)}</div>`;
-  const ALL = DUP.groups.filter(g => !g.so); const typ = S.ui.dupType || 'all';
-  const soHtml = soSection(DUP.groups.filter(g => g.so), nameOf);
-  const G = typ === 'all' ? ALL : ALL.filter(g => g.type === typ);
+  const typ = S.ui.dupType || 'all'; const { ALL, G, SO } = dupLists();
+  const soHtml = soSection(SO, nameOf);
   // Per user: claims shared with others, how many of them someone else logged on an earlier day,
   // and extra times the user logged a claim they had already logged themselves.
   const per = new Map();
@@ -2983,6 +3021,7 @@ document.addEventListener('click', (e) => {
       break;
     }
     case 'go-home': S.ui.tab = homeTab(); S.ui.drawer = false; save(); render(); window.scrollTo({ top: 0 }); break;
+    case 'dup-export': if (isLeader() && DUP.key && !DUP.loading) exportDup(el.dataset.kind); break;
     case 'ot-scope': S.ui.otScope = el.dataset.v; save(); render(); break;
     case 'nav': if (el.dataset.tab === 'duplicates') DUP.key = null; goTab(el.dataset.tab); S.ui.drawer = false; save(); render(); window.scrollTo({ top: 0 }); break;
     case 'sub': S.ui.sub = { ...(S.ui.sub || {}), [el.dataset.page]: el.dataset.sub }; save(); render(); break;
@@ -3256,6 +3295,7 @@ document.addEventListener('change', (e) => {
   const el = e.target;
   const ch = el.dataset.change;
   if (ch === 'dup-type') { S.ui.dupType = el.value; save(); render(); return; }
+  if (ch === 'dup-user') { S.ui.dupUser = el.value; save(); render(); return; }
   if (ch === 'dup-scope') { S.ui.dupScope = el.value; save(); render(); return; }
   if (ch === 'appr-who') { S.ui.apprWho = el.value; render(); return; }
   if (ch === 'roster-file') { loadRoster(el.files && el.files[0]); return; }
