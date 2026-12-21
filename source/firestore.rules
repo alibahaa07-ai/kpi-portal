@@ -27,6 +27,12 @@ service cloud.firestore {
     // Profiles. The owner manages every account except its own role and status.
     // A team leader adds Specialists and Seniors and moves people between those two roles.
     // A user may only clear their own "must change password" flag.
+    // Access saved for an email that already has a login; it becomes the profile at that person's next sign-in.
+    match /invites/{email} {
+      allow read, delete: if (signedIn() && request.auth.token.email != null && request.auth.token.email.lower() == email) || isLeader();
+      allow create, update: if (isOwner() || (isLeader() && staffRole(request.resource.data.role)))
+        && request.resource.data.get('disabled', false) == false && request.resource.data.email.lower() == email;
+    }
     match /users/{uid} {
       allow read: if signedIn() && (request.auth.uid == uid || isReviewer());
       allow create: if (isOwner() && request.resource.data.get('disabled', false) == false)
@@ -34,7 +40,11 @@ service cloud.firestore {
         || (signedIn() && request.auth.uid == uid
             && request.resource.data.role == 'leader'
             && !exists(adminDoc())
-            && getAfter(adminDoc()).data.uid == request.auth.uid);
+            && getAfter(adminDoc()).data.uid == request.auth.uid)
+        // A login whose email has an invite takes exactly the profile the Team Leader saved.
+        || (signedIn() && request.auth.uid == uid && request.auth.token.email != null
+            && exists(/databases/$(database)/documents/invites/$(request.auth.token.email.lower()))
+            && request.resource.data == get(/databases/$(database)/documents/invites/$(request.auth.token.email.lower())).data);
       allow update: if (isOwner() && uid != request.auth.uid)
         || (isLeader() && uid != request.auth.uid
             && staffRole(resource.data.role) && staffRole(request.resource.data.role)

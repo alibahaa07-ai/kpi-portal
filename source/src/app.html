@@ -3102,6 +3102,7 @@ document.addEventListener('submit', (e) => {
     const sheetName = (fd.sheetName || '').trim().slice(0, 120);
     const authority = fd.authority === '' || fd.authority == null ? null : Math.max(0, +fd.authority || 0);
     FB.createMember({ email, password, name, market: fd.market, role: fd.role, sheetName, authority }).then(m => {
+      if (m.invited) { closeModal(); render(); toast(`${email} already has a login. Access is saved: they get in the next time they sign in with their current password, then appear in the list.`, 'success'); return; }
       const u = { id: m.id, name: m.name, market: m.market, email: m.email, role: m.role, sheetName: m.sheetName || '', authority };
       S.users.push(u);
       if (u.role !== 'leader') { S.team.push({ ...u }); if (!S.ui.activeMember) S.ui.activeMember = m.id; }
@@ -3292,8 +3293,9 @@ document.addEventListener('keydown', (e) => {
 async function startSession(user, fresh) {
   CURRENT_USER = user; PHASE = 'loading'; render();
   try {
-    const prof = await FB.profile(user.uid);
+    let prof = await FB.profile(user.uid);
     OWNER_UID = await FB.ownerUid();
+    if (!prof && OWNER_UID) { try { prof = await FB.claimInvite(user.uid, user.email); } catch (e) { console.warn(e); } }
     if (!prof) { PHASE = OWNER_UID ? 'noaccess' : 'claim'; render(); return; }
     if (prof.disabled) { PHASE = 'disabled'; render(); return; }
     SESSION = { uid: user.uid, email: user.email, name: prof.name || user.email, role: ROLES.some(x => x[0] === prof.role) ? prof.role : 'specialist', owner: user.uid === OWNER_UID };

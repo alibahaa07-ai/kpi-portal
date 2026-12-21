@@ -106,13 +106,31 @@ const FB = {
     try {
       const a2 = getAuth(sec);
       if (config.useEmulator) connectAuthEmulator(a2, 'http://127.0.0.1:9099', { disableWarnings: true });
-      const cred = await createUserWithEmailAndPassword(a2, email, password);
+      let cred;
+      try { cred = await createUserWithEmailAndPassword(a2, email, password); }
+      catch (e) {
+        // The email already has a login (e.g. its profile was deleted earlier): save the access as an
+        // invite; the person gets it the next time they sign in with that login.
+        if (!/email-already-in-use/.test(e.code || '')) throw e;
+        const data = { name, email, market, role, sheetName, authority, mustChangePassword: true };
+        await setDoc(doc(db, 'invites', email.trim().toLowerCase()), data);
+        return { id: null, invited: true, ...data };
+      }
       const uid = cred.user.uid;
       await signOut(a2);
       const data = { name, email, market, role, sheetName, authority, mustChangePassword: true };
       await setDoc(doc(db, 'users', uid), data);
       return { id: uid, ...data };
     } finally { await deleteApp(sec); }
+  },
+  // Turns a saved invite for this login's email into its profile.
+  async claimInvite(uid, email) {
+    const key = String(email || '').trim().toLowerCase(); if (!key) return null;
+    const ref = doc(db, 'invites', key); const snap = await getDoc(ref); if (!snap.exists()) return null;
+    const data = snap.data();
+    await setDoc(doc(db, 'users', uid), data);
+    try { await deleteDoc(ref); } catch (e) { /* the leader can clear it later */ }
+    return { id: uid, ...data };
   },
   removeMember(uid) { return deleteDoc(doc(db, 'users', uid)); },
   setRole(uid, role) { return updateDoc(doc(db, 'users', uid), { role }); },
