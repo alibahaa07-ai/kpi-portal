@@ -1276,14 +1276,16 @@ let ROSTER_DRAFT = null;
 const normName = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9\u0600-\u06ff]+/g, ' ').trim();
 function parseRoster(fileName, book) {
   for (const { sheet, rows } of book) {
-    const hi = rows.findIndex(r => /^name$/i.test(String(r[0] || '').trim()) && r.filter(v => sheetDate(v)).length >= 5);
+    const hi = rows.findIndex(r => /^((employee|staff|agent)\s*)?name$|^(اسم|الاسم)/i.test(String(r[0] || '').trim()) && r.filter(v => sheetDate(v)).length >= 5);
     if (hi < 0) continue;
     const head = rows[hi]; const si = head.findIndex(h => /short/i.test(String(h)));
     const cols = head.map((v, i) => [i, typeof v === 'number' ? sheetDate(v) : '']).filter(([, d]) => d);
     const people = [];
     for (let i = hi + 1; i < rows.length; i++) {
-      const name = String(rows[i][0] || '').trim(); if (!name) break;
+      // A blank name ends the list once people were found; before that it is a helper row (e.g. "Days").
+      const name = String(rows[i][0] || '').trim(); if (!name) { if (people.length) break; continue; }
       const days = {}; cols.forEach(([ci, d]) => { const v = String(rows[i][ci] ?? '').trim(); if (v) days[d] = v; });
+      if (!Object.keys(days).length) continue;
       people.push({ name, short: si >= 0 ? String(rows[i][si] || '').trim() : '', days });
     }
     if (!people.length) continue;
@@ -1300,7 +1302,7 @@ function parseRoster(fileName, book) {
     });
     return { id, sheet, fileName, from: cols[0][1], to: cols[cols.length - 1][1], people };
   }
-  return { error: 'No roster found. The sheet needs a "Name" column and one column per date.' };
+  return { error: 'No roster found. The sheet needs a "Name" (or "Employee Name") column and one column per date.' };
 }
 async function loadRoster(file) {
   if (!file) return;

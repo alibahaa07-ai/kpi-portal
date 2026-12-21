@@ -139,8 +139,18 @@ const FB = {
   // Every sheet of a workbook, as rows of raw values (dates stay Excel serial numbers).
   readBook(buffer) {
     const wb = readWorkbook(buffer, { type: 'array' });
-    return wb.SheetNames.map(name => ({ sheet: name, rows: xlsxUtils.sheet_to_json(wb.Sheets[name], { header: 1, blankrows: true, defval: '', raw: true })
-      .map(r => r.map(v => typeof v === 'string' ? v.trim() : v)) }));
+    return wb.SheetNames.map(name => {
+      const ws = wb.Sheets[name];
+      const rows = xlsxUtils.sheet_to_json(ws, { header: 1, blankrows: true, defval: '', raw: true }).map(r => r.map(v => typeof v === 'string' ? v.trim() : v));
+      // Merged cells (e.g. "Annual leave" across the month) hold their value in the first cell only: copy it to every cell.
+      const r0 = ws['!ref'] ? xlsxUtils.decode_range(ws['!ref']).s : { r: 0, c: 0 };
+      (ws['!merges'] || []).forEach(m => {
+        const v = rows[m.s.r - r0.r]?.[m.s.c - r0.c]; if (v === '' || v == null) return;
+        for (let r = m.s.r; r <= m.e.r; r++) { const row = rows[r - r0.r]; if (!row) continue;
+          for (let c = m.s.c; c <= m.e.c; c++) { while (row.length <= c - r0.c) row.push(''); if (row[c - r0.c] === '') row[c - r0.c] = v; } }
+      });
+      return { sheet: name, rows };
+    });
   },
   readSheet(buffer) {
     const wb = readWorkbook(buffer, { type: 'array' });
