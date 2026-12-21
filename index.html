@@ -3274,10 +3274,13 @@ const DEFAULT_SETTINGS = {
   monthlySavingsTarget: 400000,
   monthlySmoTarget: 6,
   monthlyLearningTarget: 4,
+  maxPendingRate: 0.10,
   unplannedPenalty: 0.10,
   greenThreshold: 0.90,
   yellowThreshold: 0.75,
-  weights: { productivity: 0.30, savings: 0.25, smo: 0.10, quality: 0.20, followups: 0.05, schedule: 0.05, learning: 0.05 },
+  // Same weights as the monthly team scorecard. weightsVersion 2 replaces older saved weights once.
+  weightsVersion: 2,
+  weights: { productivity: 0.35, pending: 0.05, smo: 0.05, savings: 0.25, quality: 0.15, followups: 0.05, schedule: 0.05, learning: 0.05 },
   fxRates: {
     'UAE': { currency: 'AED', rate: 1.0 },
     'Oman': { currency: 'OMR', rate: 9.55 },
@@ -3291,10 +3294,11 @@ const DEFAULT_SETTINGS = {
 const MARKETS = ['All markets', 'UAE', 'Oman', 'Qatar', 'Saudi Arabia', 'Kuwait', 'Bahrain'];
 const KPI_DEFS = [
   { key: 'productivity', label: 'Productivity' },
-  { key: 'savings', label: 'Savings' },
+  { key: 'pending', label: "Pending Tx's" },
   { key: 'smo', label: 'SMO cases' },
+  { key: 'savings', label: 'Savings' },
   { key: 'quality', label: 'Quality' },
-  { key: 'followups', label: 'Follow ups' },
+  { key: 'followups', label: 'Complaints' },
   { key: 'schedule', label: 'Schedule adherence' },
   { key: 'learning', label: 'Learning hours' },
 ];
@@ -3623,6 +3627,8 @@ async function reloadData(profile) {
   S.team = d.team.filter(u => u.role !== 'leader').map(pick);
   S.users = d.users.map(pick);
   S.settings = d.settings ? { ...clone(DEFAULT_SETTINGS), ...d.settings } : clone(DEFAULT_SETTINGS);
+  // Older saved weights (before the scorecard weights) are replaced once; the leader can still edit them.
+  if ((+S.settings.weightsVersion || 0) < DEFAULT_SETTINGS.weightsVersion) { S.settings.weights = clone(DEFAULT_SETTINGS.weights); S.settings.weightsVersion = DEFAULT_SETTINGS.weightsVersion; }
   S.logs = emptyLogs();
   mergeEntries(d.entries);
   setSplits(d.splits || []);
@@ -3782,7 +3788,11 @@ function calc(mid, m, d = null) {
     savings: { actual: savingsAED, target: st.monthlySavingsTarget * per, pct: sav.length && st.monthlySavingsTarget > 0 ? savingsAED / (st.monthlySavingsTarget * per) : null },
     smo: { actual: smo.length, target: st.monthlySmoTarget * per, pct: smo.length && st.monthlySmoTarget > 0 ? smo.length / (st.monthlySmoTarget * per) : null },
     quality: { actual: qa, target: 1, pct: qa },
-    followups: { actual: fuDone, target: fuDone + fuMissed, pct: (fuDone + fuMissed) ? fuDone / (fuDone + fuMissed) : null },
+    // Pending rate = Pended ÷ all cases in the sheets; at or under the limit earns the full weight.
+    pending: (() => { const tot = dec.approved + dec.pended + dec.denied + dec.other, rate = tot ? dec.pended / tot : null, mx = +st.maxPendingRate || 0;
+      return { actual: dec.pended, rate, target: mx, pct: rate == null ? null : rate <= mx ? 1 : mx > 0 ? mx / rate : 0 }; })(),
+    // Complaints: any CC IP FU case logged for the person is a complaint; none earns the full weight.
+    followups: { actual: fu.length, target: 0, pct: prod.length || fu.length ? (fu.length ? 0 : 1) : null },
     schedule: { actual: unplanned, target: 0, pct: prod.length ? Math.max(0, 1 - unplanned * st.unplannedPenalty) : null },
     learning: { actual: hours, target: st.monthlyLearningTarget * per, pct: learn.length && st.monthlyLearningTarget > 0 ? hours / (st.monthlyLearningTarget * per) : null },
   };
@@ -4091,7 +4101,7 @@ const NAV = [
 const SUBS = {
   dashboard: [['month', 'Month'], ['year', 'Year']],
   sheets: [['savings', 'Savings'], ['smo', 'SMO cases']],
-  other: [['followups', 'Follow ups (CC IP FU)'], ['learning', 'Learning hours'], ['system', 'System issues']],
+  other: [['followups', 'Complaints (CC IP FU)'], ['learning', 'Learning hours'], ['system', 'System issues']],
 };
 const TAB_ALIAS = { monthly: ['dashboard', 'year'], savings: ['sheets', 'savings'], smo: ['sheets', 'smo'], followups: ['other', 'followups'], learning: ['other', 'learning'], system: ['other', 'system'] };
 function goTab(tab) {
@@ -4849,7 +4859,8 @@ function kpiActualTarget(key, k) {
     case 'savings': return [fmtAED(k.actual), fmtAED(k.target)];
     case 'smo': return [`${k.actual}`, fmtNum(k.target)];
     case 'quality': return [fmtPct(k.actual, 1), '100%'];
-    case 'followups': return [`${k.actual} ${t('Done')}`, `${k.target}`];
+    case 'pending': return [`${nf0.format(k.actual)} pended${k.rate != null ? ` (${fmtPct(k.rate, 1)})` : ''}`, `≤ ${fmtPct(k.target, 0)}`];
+    case 'followups': return [`${k.actual} complaint${k.actual === 1 ? '' : 's'}`, '0'];
     case 'schedule': return [`${k.actual} ${t('Unplanned')}`, '0'];
     case 'learning': return [`${fmtNum(k.actual)} h`, `${fmtNum(k.target)} h`];
   }
@@ -4961,7 +4972,7 @@ function viewMonthly() {
   const data = MONTHS_EN.map((_, i) => calc(id, i));
   const y = ytd(id, 11);
   const cell = (p) => p == null ? '<span class="text-slate-300 dark:text-slate-600">—</span>' : `<span class="tabnum font-semibold ${STATUS[statusOf(p)].text}">${fmtPct(p)}</span>`;
-  const heads = ['Month', 'Productivity', 'Cases', 'Approved', 'Pended', 'Denied', 'Savings (AED)', 'Savings', 'SMO', 'Quality', 'Follow ups', 'Schedule adherence', 'Learning hours', 'Leakage', 'Total Score', 'Status'];
+  const heads = ['Month', 'Productivity', 'Cases', 'Approved', 'Pended', 'Denied', 'Savings (AED)', 'Savings', 'SMO', 'Quality', 'Complaints', 'Schedule adherence', 'Learning hours', 'Leakage', 'Total Score', 'Status'];
   return `
   ${pageHeader(isReviewer() ? 'Scorecard' : 'My scorecard', `${esc(mem?.name || '')} · every KPI, month by month, ${S.ui.year}`, memberPicker() + `<span class="inline-flex items-center h-9 px-3 rounded-full text-sm font-semibold ${STATUS[statusOf(y.avg)].badge}">${t('YTD')}: ${fmtPct(y.avg, 1)}</span>`)}
   <div class="${CARD} overflow-hidden">
@@ -5428,21 +5439,19 @@ const LOGS = {
     summary: (c) => [badge(statusOf(c.qa), `QA ${fmtPct(c.qa, 1)}`), badge(c.leakage ? 'red' : 'green', `${c.leakage} ${t('Leakage')} · ${fmtPct(c.leakagePct, 2)}`), badge(c.overdue ? 'red' : 'none', `<bdi dir="ltr">${c.overdue} &gt; 5d</bdi>`)],
   },
   followups: {
-    title: 'Follow Ups (CC IP FU)', icon: 'check',
-    subtitle: () => S.ui.lang === 'ar' ? 'مهام متابعة المرضى الداخليين. نسبة المتابعة = المنجز ÷ (المنجز + الفائت).' : 'CC IP FU tasks. Follow-up % = Done ÷ (Done + Missed).',
+    title: 'Complaints (CC IP FU)', icon: 'check',
+    subtitle: () => 'Each CC IP FU case logged here is a complaint. No complaints in the month = the full Complaints weight; one or more = none.',
     fields: [
       { name: 'date', label: 'Date', type: 'date' },
-      { name: 'ref', label: 'Task Ref', type: 'text', placeholder: 'CC IP FU-0000' },
-      { name: 'status', label: 'Status', type: 'select', options: () => opt(['Done', 'Missed']) },
+      { name: 'ref', label: 'Case / Ref', type: 'text', placeholder: 'CC IP FU-0000' },
       { name: 'notes', label: 'Notes', type: 'text', optional: true },
     ],
     cols: [
       { h: 'Date', r: r => `<span class="font-medium">${fmtDate(r.date)}</span>` },
-      { h: 'Task Ref', r: r => `<span class="font-mono text-xs">${esc(r.ref)}</span>` },
-      { h: 'Status', r: r => badge(r.status === 'Done' ? 'green' : 'red', t(r.status)) },
+      { h: 'Case / Ref', r: r => `<span class="font-mono text-xs">${esc(r.ref)}</span>` },
       { h: 'Notes', r: r => `<span class="text-slate-500">${esc(r.notes)}</span>` },
     ],
-    summary: (c) => [badge(statusOf(c.kpi.followups.pct), `${fmtPct(c.kpi.followups.pct, 1)} · ${c.fuDone} ${t('Done')} / ${c.fuMissed} ${t('Missed')}`)],
+    summary: (c) => [badge(c.kpi.followups.actual ? 'red' : 'green', `${c.kpi.followups.actual} complaint${c.kpi.followups.actual === 1 ? '' : 's'}`)],
   },
   learning: {
     title: 'Learning Hours', icon: 'book',
@@ -5587,7 +5596,7 @@ function viewLog(key) {
 /* ============================================================
    APPROVALS
    ============================================================ */
-const LOG_TITLES = { productivity: 'Productivity', savings: 'Savings', smo: 'SMO', quality: 'Quality', followups: 'Follow up', learning: 'Learning', system: 'System issue' };
+const LOG_TITLES = { productivity: 'Productivity', savings: 'Savings', smo: 'SMO', quality: 'Quality', followups: 'Complaint', learning: 'Learning', system: 'System issue' };
 const isMine = (r) => r.memberId === S.meId;
 // A Team Leader approves anyone's work; a Senior approves Claims Specialists' work, and their own
 // days wait for a Team Leader like everyone else's.
@@ -5984,6 +5993,7 @@ function viewSettings() {
         ${num('monthlySavingsTarget', 'Monthly savings target (AED)', 'num', 1000)}
         ${num('monthlySmoTarget', 'Monthly SMO target (cases)', 'num', 1)}
         ${num('monthlyLearningTarget', 'Monthly learning target (hours)', 'num', 0.5)}
+        ${num('maxPendingRate', 'Pending rate limit (% of cases)', 'pct', 1)}
         ${num('unplannedPenalty', 'Unplanned penalty (% per day)', 'pct', 1)}
         ${num('greenThreshold', 'Green threshold (%)', 'pct', 1)}
         ${num('yellowThreshold', 'Yellow threshold (%)', 'pct', 1)}
@@ -6028,8 +6038,8 @@ function exportCSV() {
     // Cases per country from the daily sheets: only the chosen market, or every country that has cases.
     const mkSel = S.ui.market && S.ui.market !== 'all' ? S.ui.market : null;
     const ctys = mkSel ? [mkSel] : CTY_ORDER.filter(cn => S.team.some(mem => marketSlice(mem.id, m, curDay(), cn).cases > 0));
-    rows = [['Specialist', ...ctys.map(cn => `${cn} cases`), 'Productivity %', 'Cases', 'Approved', 'Pended', 'Denied', 'Savings (AED)', 'SMO', 'Quality %', 'Leakage', 'Disputes >5d', 'Follow-up %', 'Unplanned Days', 'Learning (h)', 'Total Score', 'Status']];
-    S.team.forEach(mem => { const c = calc(mem.id, m, curDay()); rows.push([mem.name, ...ctys.map(cn => marketSlice(mem.id, m, curDay(), cn).cases), p(c.kpi.productivity.pct), c.casesDone, c.dec.approved, c.dec.pended, c.dec.denied, Math.round(c.savingsAED), c.smoCount, p(c.qa), c.leakage, c.overdue, p(c.kpi.followups.pct), c.unplanned, c.hours, p(c.total), STATUS[statusOf(c.total)].label]); });
+    rows = [['Specialist', ...ctys.map(cn => `${cn} cases`), 'Productivity %', 'Cases', 'Approved', 'Pended', 'Denied', 'Savings (AED)', 'SMO', 'Quality %', 'Leakage', 'Disputes >5d', 'Complaints', 'Unplanned Days', 'Learning (h)', 'Total Score', 'Status']];
+    S.team.forEach(mem => { const c = calc(mem.id, m, curDay()); rows.push([mem.name, ...ctys.map(cn => marketSlice(mem.id, m, curDay(), cn).cases), p(c.kpi.productivity.pct), c.casesDone, c.dec.approved, c.dec.pended, c.dec.denied, Math.round(c.savingsAED), c.smoCount, p(c.qa), c.leakage, c.overdue, c.kpi.followups.actual, c.unplanned, c.hours, p(c.total), STATUS[statusOf(c.total)].label]); });
     name = `NEXtCARE_Team_Scorecard_${S.ui.mode === 'day' ? pad(S.ui.day) + '_' : ''}${MONTHS_EN[m]}_${S.ui.year}.csv`;
   } else {
     const id = activeId(); const mem = memberById(id) || { name: SESSION.name };
