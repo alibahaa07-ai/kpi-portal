@@ -428,6 +428,10 @@ const downCut = (mid, date) => (+S.settings.casesPerDownHour || 0) * downHours(m
 let ROSTERS = [], RMAP = new Map(), RMONTHS = new Set(), RBASE = new Map(), RNAME = new Map(), SWAPS = [], SWAPPED = new Set();
 const isShift = (c) => /\d{1,2}(:\d{2})?\s*(AM|PM)/i.test(String(c || ''));
 const isOffCode = (c) => /^(off|day ?off|rest)$/i.test(String(c || '').trim());
+// "Half day", "Half day SL"…: a half shift in the roster, so half the daily target.
+const isHalfCode = (c) => !isShift(c) && /\bhalf\b/i.test(String(c || ''));
+const isWorkCode = (c) => isShift(c) || isHalfCode(c);
+const workWeight = (c) => isShift(c) ? 1 : isHalfCode(c) ? 0.5 : 0;
 function setRosters(list) {
   ROSTERS = list.slice().sort((a, b) => a.id.localeCompare(b.id)); RMAP = new Map(); RMONTHS = new Set(); RBASE = new Map(); RNAME = new Map(); SWAPPED = new Set();
   ROSTERS.forEach(ro => (ro.people || []).forEach(pp => { if (!pp.uid) return;
@@ -452,9 +456,10 @@ const hasRoster = (mid, y, m) => RMONTHS.has(`${mid}|${y}-${pad(m + 1)}`);
 // Sick Leave / leave / Off removes it; approved system downtime takes 6 cases an hour off.
 const LEAVE_TYPES = ['Sick Leave', 'Off', 'Unpaid Leave', 'Annual Leave'];
 function rosterTarget(mid, date) {
-  if (!isShift(rosterCode(mid, date))) return 0;
+  const code = rosterCode(mid, date); if (!isWorkCode(code)) return 0;
   const e = dayEntry(mid, date); const ok = e && counts(e);
-  const b = ok && LEAVE_TYPES.includes(e.dayType) ? 0 : S.settings.dailyProductivityTarget * (ok && e.dayType === 'Half Day' ? S.settings.halfDayFactor : 1);
+  const half = isHalfCode(code) || (ok && e.dayType === 'Half Day');
+  const b = ok && LEAVE_TYPES.includes(e.dayType) ? 0 : S.settings.dailyProductivityTarget * (half ? S.settings.halfDayFactor : 1);
   return b ? Math.max(0, b - downCut(mid, date)) : 0;
 }
 const dayTarget = (r) => rosterCode(r.memberId, r.date) !== undefined ? rosterTarget(r.memberId, r.date) : (() => { const b = baseTarget(r); return b ? Math.max(0, b - downCut(r.memberId, r.date)) : 0; })();
@@ -466,7 +471,7 @@ function rosterMonth(mid, m, d = null) {
   let days = 0, month = 0, due = 0, off = 0, leave = 0, dueDays = 0;
   RMAP.get(mid).forEach((c, date) => {
     if (!date.startsWith(pre) || (d != null && +date.slice(8, 10) !== d)) return;
-    if (isShift(c)) { const tg = rosterTarget(mid, date); days++; month += tg; if (date <= today) { due += tg; dueDays++; } }
+    if (isWorkCode(c)) { const tg = rosterTarget(mid, date); days += workWeight(c); month += tg; if (date <= today) { due += tg; dueDays++; } }
     else if (isOffCode(c)) off++; else leave++;
   });
   return { days, month, due, dueDays, off, leave };
@@ -1157,7 +1162,7 @@ function monthCalendar(id, m) {
     if (date > today) { cls = 'border border-dashed border-slate-200 dark:border-slate-800 text-slate-300 dark:text-slate-600'; tip = `${d} ${MONTH_SHORT(m)}`; }
     const rc = rosterCode(id, date); const sw = SWAPPED.has(id + '|' + date) ? ' · swapped' : '';
     if (rc !== undefined && !r) {
-      if (!isShift(rc)) { cls = 'bg-slate-100 dark:bg-slate-800 text-slate-400'; tip = `${d} ${MONTH_SHORT(m)}: ${rc} (roster)${sw}`; }
+      if (!isWorkCode(rc)) { cls = 'bg-slate-100 dark:bg-slate-800 text-slate-400'; tip = `${d} ${MONTH_SHORT(m)}: ${rc} (roster)${sw}`; }
       else if (date < today) { cls = 'border-2 border-dashed border-rose-400 text-rose-600 dark:text-rose-400'; tip = `${d} ${MONTH_SHORT(m)}: shift ${rc}${sw} · no sheet uploaded`; missing++; }
       else { cls = 'border border-brandteal/50 text-brandteal'; tip = `${d} ${MONTH_SHORT(m)}: shift ${rc}${sw} · ${rosterTarget(id, date)} cases required`; }
     }
@@ -1289,6 +1294,12 @@ function parseRoster(fileName, book) {
       if (!Object.keys(days).length) continue;
       people.push({ name, short: si >= 0 ? String(rows[i][si] || '').trim() : '', days });
     }
+    // Rows whose days hold colleagues' names (e.g. "Morning Senior") are task assignments, not people.
+    const first = new Set(people.flatMap(pp => [normName(pp.name).split(' ')[0], normName(pp.short)]).filter(Boolean));
+    for (let i = people.length - 1; i >= 0; i--) {
+      const vals = Object.values(people[i].days); const hits = vals.filter(v => first.has(normName(v).split(' ')[0])).length;
+      if (vals.length && hits >= vals.length / 2) people.splice(i, 1);
+    }
     if (!people.length) continue;
     const title = rows.slice(0, hi).flat().map(String).join(' ');
     const tm = title.match(/(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{4})/i);
@@ -1314,7 +1325,7 @@ async function loadRoster(file) {
 }
 function rosterCount(pp, month) {
   let work = 0, off = 0, leave = 0;
-  Object.entries(pp.days).forEach(([d, c]) => { if (!d.startsWith(month)) return; if (isShift(c)) work++; else if (isOffCode(c)) off++; else leave++; });
+  Object.entries(pp.days).forEach(([d, c]) => { if (!d.startsWith(month)) return; if (isWorkCode(c)) work += workWeight(c); else if (isOffCode(c)) off++; else leave++; });
   return { work, off, leave };
 }
 function rosterTable(r, editable) {
