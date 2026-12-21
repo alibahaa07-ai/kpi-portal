@@ -1495,14 +1495,13 @@ function exportCountries() {
   const [from, to, label] = countryRange();
   const st = countryStats(from, to); const C = st.countries;
   const r2 = (v) => Math.round(v * 100) / 100;
-  const aoa = [[`Cases by Country · ${label}`], [], ['Country', 'Cases', 'Share', 'Approved', 'Pended', 'Denied', 'Other', 'SMO', 'Savings (AED)']];
+  const aoa = [['Country', 'Cases', 'Share', 'Approved', 'Pended', 'Denied', 'Other', 'SMO', 'Savings (AED)']];
   const all = C.reduce((a, c) => a + st.tot[c].total, 0);
-  C.forEach(c => { const x = st.tot[c]; aoa.push([c, x.total, all ? r2(x.total / all * 100) + '%' : '', x.approved, x.pended, x.denied, x.other, x.smo, r2(x.savingsAED)]); });
-  aoa.push(['Total', all, '', ...['approved', 'pended', 'denied', 'other', 'smo'].map(k => C.reduce((a, c) => a + st.tot[c][k], 0)), r2(C.reduce((a, c) => a + st.tot[c].savingsAED, 0))]);
-  aoa.push([], ['Cases per user and country'], ['User', ...C, 'Total']);
+  C.forEach(c => { const x = st.tot[c]; aoa.push([{ v: c, bold: true }, x.total, all ? { v: Math.round(x.total / all * 1000) / 1000, fmt: '0.0%' } : '', { v: x.approved, tone: 'green' }, { v: x.pended, tone: 'amber' }, { v: x.denied, tone: 'red' }, x.other, x.smo, r2(x.savingsAED)]); });
+  aoa.push(xTotal(['Total', all, '', ...['approved', 'pended', 'denied', 'other', 'smo'].map(k => C.reduce((a, c) => a + st.tot[c][k], 0)), r2(C.reduce((a, c) => a + st.tot[c].savingsAED, 0))]));
   const name = (id) => (S.users.find(u => u.id === id) || S.team.find(u => u.id === id) || {}).name || 'Removed user';
-  Object.entries(st.per).sort((a, b) => name(a[0]).localeCompare(name(b[0]))).forEach(([id, pc]) => aoa.push([name(id), ...C.map(c => pc[c]?.total || 0), C.reduce((a, c) => a + (pc[c]?.total || 0), 0)]));
-  FB.downloadSheet(aoa, `Cases by Country ${label.replace(/[^A-Za-z0-9 _-]+/g, '')}.xlsx`);
+  const per = [['User', ...C, 'Total'], ...Object.entries(st.per).sort((a, b) => name(a[0]).localeCompare(name(b[0]))).map(([id, pc]) => [{ v: name(id), bold: true }, ...C.map(c => pc[c]?.total || 0), { v: C.reduce((a, c) => a + (pc[c]?.total || 0), 0), bold: true }])];
+  FB.downloadStyled(`Cases by Country ${label.replace(/[^A-Za-z0-9 _-]+/g, '')}.xlsx`, [{ name: 'By country', title: 'NEXtCARE · Cases by country', subtitle: label, rows: aoa }, { name: 'By user', title: 'NEXtCARE · Cases per user and country', subtitle: label, rows: per }]);
   toast('Exported cases by country', 'success');
 }
 function marketSlice(mid, m, d, mk) {
@@ -2333,12 +2332,12 @@ function exportSavings(scope) {
   const name = (id) => (S.users.find(u => u.id === id) || S.team.find(u => u.id === id) || {}).name || '';
   const rows = S.logs.savings.filter(r => people.some(p => p.id === r.memberId) && inMonth(r, m, null)).sort((a, b) => a.date.localeCompare(b.date) || name(a.memberId).localeCompare(name(b.memberId)));
   const aoa = [['Date', 'User', 'ASOP #', 'Region', 'Decision', 'Currency', 'Savings (local)', 'Rate to AED', 'Savings (AED)', 'Approval', 'Source', 'Comments']];
-  rows.forEach(r => { const fx = fxOf(r.country); aoa.push([r.date, name(r.memberId), r.claimId, r.region || r.country || 'UAE', r.decision || '', fx.currency, +r.amount || 0, fx.rate, Math.round(toAED(r) * 100) / 100, approvalOf(r), r.source ? 'Daily sheet' : 'Manual', r.notes === 'From daily sheet' ? '' : (r.notes || '')]); });
-  aoa.push([]);
-  aoa.push(['Total (approved)', '', '', '', '', '', '', '', Math.round(sum(rows.filter(r => approvalOf(r) === 'approved'), toAED) * 100) / 100]);
-  aoa.push(['Total (all)', '', '', '', '', '', '', '', Math.round(sum(rows, toAED) * 100) / 100]);
+  const apTone = (a) => a === 'approved' ? 'green' : a === 'rejected' ? 'red' : 'amber';
+  rows.forEach(r => { const fx = fxOf(r.country); aoa.push([r.date, name(r.memberId), { v: r.claimId, bold: true }, r.region || r.country || 'UAE', r.decision || '', fx.currency, +r.amount || 0, fx.rate, Math.round(toAED(r) * 100) / 100, { v: approvalOf(r), tone: apTone(approvalOf(r)) }, r.source ? 'Daily sheet' : 'Manual', r.notes === 'From daily sheet' ? '' : (r.notes || '')]); });
+  aoa.push(xTotal(['Total (approved)', '', '', '', '', '', '', '', Math.round(sum(rows.filter(r => approvalOf(r) === 'approved'), toAED) * 100) / 100, '', '', '']));
+  aoa.push(xTotal(['Total (all)', '', '', '', '', '', '', '', Math.round(sum(rows, toAED) * 100) / 100, '', '', '']));
   const who = scope === 'team' ? 'Team' : (people[0]?.name || 'Savings').replace(/[^A-Za-z0-9 _-]+/g, '');
-  FB.downloadSheet(aoa, `Savings ${who} ${MONTHS_EN[m]} ${y}.xlsx`);
+  FB.downloadStyled(`Savings ${who} ${MONTHS_EN[m]} ${y}.xlsx`, [{ name: 'Savings', title: 'NEXtCARE · Savings', subtitle: `${scope === 'team' ? 'Team' : people[0]?.name || ''} · ${MONTHS_EN[m]} ${y}`, rows: aoa }]);
   toast(`Exported ${rows.length} savings row${rows.length === 1 ? '' : 's'}`, 'success');
 }
 function viewLog(key) {
@@ -2579,14 +2578,13 @@ function dupLists() {
   return { ALL, G: typ === 'all' ? ALL : ALL.filter(g => g.type === typ), SO: DUP.groups.filter(g => g.so && (uid === 'all' || g.from === uid || g.by === uid)) };
 }
 const dupName = (uid) => (S.users.find(u => u.id === uid) || S.team.find(u => u.id === uid))?.name || 'Removed user';
-function downloadCSV(rows, name) {
-  const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const csv = '\uFEFF' + rows.map(r => r.map(q).join(',')).join('\r\n');
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-  a.download = name; document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  toast(`Exported ${name}`, 'success');
+// Every export is an Excel file in the portal's look (see FB.downloadStyled).
+const xPct = (v) => v == null || isNaN(v) ? '' : { v: Math.round(v * 1000) / 1000, fmt: '0.0%', tone: statusOf(v) === 'none' ? null : statusOf(v) };
+const xStatus = (v) => ({ v: STATUS[statusOf(v)].label, tone: statusOf(v) === 'none' ? 'muted' : statusOf(v) });
+const xTotal = (row) => row.map(v => v && typeof v === 'object' ? { ...v, tone: 'muted', bold: true } : { v, tone: 'muted', bold: true });
+function downloadCSV(rows, name, title, subtitle) {
+  FB.downloadStyled(name, [{ name: title || 'Sheet1', title: title ? `NEXtCARE · ${title}` : '', subtitle, rows }]);
+  toast(`Exported ${name.replace(/\.csv$/i, '.xlsx')}`, 'success');
 }
 function exportDup(kind) {
   const [, , label] = dupRange(); const { G, SO } = dupLists();
@@ -2598,14 +2596,19 @@ function exportDup(kind) {
     const hit = (g, uid) => g.hits.find(h => h.uid === uid) || {};
     const au = (uid) => authOf(uid) ?? 'not set';
     const dec = (g, uid) => String(hit(g, uid).decision || '').trim();
+    const decTone = (v) => /^approv/i.test(v) ? 'green' : /^den/i.test(v) ? 'red' : /^pend/i.test(v) ? 'amber' : null;
     downloadCSV([['Claim (ASOP #)', 'Sent for SO by', 'Date', 'Sent for SO', 'Authority (AED)', 'Decision', 'Signed off by', 'Date', 'Authority (AED)', 'Decision', 'Decision changed', 'Check'],
-      ...SO.map(g => [g.claim, dupName(g.from), hit(g, g.from).date, hit(g, g.from).so === 'yes' ? 'Yes' : 'blank', au(g.from), dec(g, g.from), dupName(g.by), hit(g, g.by).date, au(g.by), dec(g, g.by),
-        dec(g, g.from).toLowerCase() !== dec(g, g.by).toLowerCase() ? 'Yes' : 'No',
-        g.so === 'ok' ? 'Signed off' : g.so === 'abuse' ? 'Not allowed: same or lower authority' : 'Authority not set'])], `NEXtCARE_Sign_offs_${tag}.csv`);
+      ...SO.map(g => { const ch = dec(g, g.from).toLowerCase() !== dec(g, g.by).toLowerCase(); const d1 = { v: dec(g, g.from), tone: ch ? 'red' : decTone(dec(g, g.from)) }, d2 = { v: dec(g, g.by), tone: ch ? 'red' : decTone(dec(g, g.by)) };
+        return [{ v: g.claim, bold: true }, dupName(g.from), hit(g, g.from).date, hit(g, g.from).so === 'yes' ? 'Yes' : 'blank', au(g.from), d1, dupName(g.by), hit(g, g.by).date, au(g.by), d2,
+          { v: ch ? 'Yes' : 'No', tone: ch ? 'red' : 'green' },
+          g.so === 'ok' ? { v: 'Signed off', tone: 'green' } : g.so === 'abuse' ? { v: 'Not allowed: same or lower authority', tone: 'red' } : { v: 'Authority not set', tone: 'amber' }]; })],
+      `NEXtCARE_Sign_offs_${tag}.csv`, 'Sign-off (SO) report', `${label}${who ? ' · ' + dupName(S.ui.dupUser) : ''}`);
   } else {
     const rows = [['Claim (ASOP #)', 'Type', 'Users', 'Times', '#', 'User', 'Date', 'Sheet row', 'Decision', 'Data changed', 'Day status']];
-    G.forEach(g => g.hits.forEach((h, i) => rows.push([g.claim, typeOf(g), g.users, g.hits.length, i + 1, dupName(h.uid), h.date, h.row, h.decision || '', h.dc ? 'Yes' : '', appr(h.entryId)])));
-    downloadCSV(rows, `NEXtCARE_Duplicate_Claims_${tag}.csv`);
+    const decTone = (v) => /^approv/i.test(v) ? 'green' : /^den/i.test(v) ? 'red' : /^pend/i.test(v) ? 'amber' : null;
+    G.forEach(g => g.hits.forEach((h, i) => rows.push([{ v: g.claim, bold: true }, { v: typeOf(g), tone: g.type === 'users' ? 'red' : g.type === 'self' ? 'amber' : 'muted' }, g.users, g.hits.length, i + 1, dupName(h.uid), h.date, h.row,
+      { v: h.decision || '', tone: decTone(h.decision || '') }, h.dc ? { v: 'Yes', tone: 'muted' } : '', { v: appr(h.entryId), tone: appr(h.entryId) === 'Approved' ? null : appr(h.entryId) === 'Rejected' ? 'red' : 'amber' }])));
+    downloadCSV(rows, `NEXtCARE_Duplicate_Claims_${tag}.csv`, 'Duplicate claims', `${label}${who ? ' · ' + dupName(S.ui.dupUser) : ''}`);
   }
 }
 function viewDuplicates() {
@@ -2866,34 +2869,30 @@ function viewSettings() {
    CSV EXPORT
    ============================================================ */
 function exportCSV() {
-  const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-  const p = (v) => v == null ? '' : (v * 100).toFixed(1) + '%';
-  let rows, name;
+  const p = xPct;
+  let rows, name, title, sub;
   if (S.ui.tab === 'overtime' && isLeader()) {
-    const [from, to, label] = otRange();
-    rows = [['Date', 'User', 'Shift', 'Required cases', 'Cases done', 'Overtime cases'], ...overtimeRows(from, to).map(r => [r.date, r.mem.name, r.shift + (r.offDay ? ' (off day)' : ''), r.target, r.done, r.extra])];
-    name = `NEXtCARE_Overtime_Cases_${label.replace(/[^A-Za-z0-9]+/g, '_')}.csv`;
+    const [from, to, label] = otRange(); const ot = overtimeRows(from, to);
+    rows = [['Date', 'User', 'Shift', 'Required cases', 'Cases done', 'Overtime cases'], ...ot.map(r => [r.date, r.mem.name, r.offDay ? { v: r.shift + ' (off day)', tone: 'muted' } : r.shift, r.target, r.done, { v: r.extra, tone: 'green' }])];
+    if (ot.length) rows.push(xTotal(['Total', '', '', '', sum(ot, r => r.done), sum(ot, r => r.extra)]));
+    name = `NEXtCARE_Overtime_Cases_${label.replace(/[^A-Za-z0-9]+/g, '_')}.csv`; title = 'Overtime (cases)'; sub = label;
   } else if (S.ui.tab === 'team' && isReviewer()) {
     const m = S.ui.month;
     // Cases per country from the daily sheets: only the chosen market, or every country that has cases.
     const mkSel = S.ui.market && S.ui.market !== 'all' ? S.ui.market : null;
     const ctys = mkSel ? [mkSel] : CTY_ORDER.filter(cn => S.team.some(mem => marketSlice(mem.id, m, curDay(), cn).cases > 0));
     rows = [['Specialist', ...ctys.map(cn => `${cn} cases`), 'Productivity %', 'Cases', 'Approved', 'Pended', 'Denied', 'Savings (AED)', 'SMO', 'Quality %', 'Leakage', 'Disputes >5d', 'Complaints', 'Unplanned Days', 'Learning (h)', 'Total Score', 'Status']];
-    S.team.forEach(mem => { const c = calc(mem.id, m, curDay()); rows.push([mem.name, ...ctys.map(cn => marketSlice(mem.id, m, curDay(), cn).cases), p(c.kpi.productivity.pct), c.casesDone, c.dec.approved, c.dec.pended, c.dec.denied, Math.round(c.savingsAED), c.smoCount, p(c.qa), c.leakage, c.overdue, c.kpi.followups.actual, c.unplanned, c.hours, p(c.total), STATUS[statusOf(c.total)].label]); });
-    name = `NEXtCARE_Team_Scorecard_${S.ui.mode === 'day' ? pad(S.ui.day) + '_' : ''}${MONTHS_EN[m]}_${S.ui.year}.csv`;
+    S.team.forEach(mem => { const c = calc(mem.id, m, curDay()); rows.push([{ v: mem.name, bold: true }, ...ctys.map(cn => marketSlice(mem.id, m, curDay(), cn).cases), p(c.kpi.productivity.pct), c.casesDone, c.dec.approved, c.dec.pended, c.dec.denied, Math.round(c.savingsAED), c.smoCount, p(c.qa),
+      c.leakage ? { v: c.leakage, tone: 'red' } : 0, c.overdue ? { v: c.overdue, tone: 'red' } : 0, c.kpi.followups.actual ? { v: c.kpi.followups.actual, tone: 'red' } : 0, c.unplanned ? { v: c.unplanned, tone: 'amber' } : 0, c.hours, p(c.total), xStatus(c.total)]); });
+    name = `NEXtCARE_Team_Scorecard_${S.ui.mode === 'day' ? pad(S.ui.day) + '_' : ''}${MONTHS_EN[m]}_${S.ui.year}.csv`; title = 'Team scorecard'; sub = periodLabel() + (mkSel ? ' · ' + mkSel : '');
   } else {
     const id = activeId(); const mem = memberById(id) || { name: SESSION.name };
     const ctys = CTY_ORDER.filter(cn => MONTHS_EN.some((_, i) => marketSlice(id, i, null, cn).cases > 0));
-    rows = [['Specialist', 'Month', ...KPI_DEFS.map(k => k.label + ' %'), 'Cases Done', ...ctys.map(cn => `${cn} cases`), 'Approved', 'Pended', 'Denied', 'Savings (AED)', 'SMO', 'Leakage', 'Disputes >5d', 'Learning (h)', 'Active Weight', 'Total Score', 'Status']];
-    MONTHS_EN.forEach((mn, i) => { const c = calc(id, i); rows.push([mem.name, `${mn} ${S.ui.year}`, ...KPI_DEFS.map(k => p(c.kpi[k.key].pct)), c.casesDone, ...ctys.map(cn => marketSlice(id, i, null, cn).cases), c.dec.approved, c.dec.pended, c.dec.denied, Math.round(c.savingsAED), c.smoCount, c.leakage, c.overdue, c.hours, p(c.activeWeight), p(c.total), STATUS[statusOf(c.total)].label]); });
-    name = `NEXtCARE_Scorecard_${mem.name.replace(/\s+/g, '_')}_${S.ui.year}.csv`;
+    rows = [['Specialist', 'Month', ...KPI_DEFS.map(k => `${k.label} (${+(S.settings.weights[k.key] * 100).toFixed(1)}%)`), 'Cases Done', ...ctys.map(cn => `${cn} cases`), 'Approved', 'Pended', 'Denied', 'Savings (AED)', 'SMO', 'Leakage', 'Disputes >5d', 'Learning (h)', 'Active Weight', 'Total Score', 'Status']];
+    MONTHS_EN.forEach((mn, i) => { const c = calc(id, i); rows.push([mem.name, { v: `${mn} ${S.ui.year}`, bold: true }, ...KPI_DEFS.map(k => p(c.kpi[k.key].pct)), c.casesDone, ...ctys.map(cn => marketSlice(id, i, null, cn).cases), c.dec.approved, c.dec.pended, c.dec.denied, Math.round(c.savingsAED), c.smoCount, c.leakage ? { v: c.leakage, tone: 'red' } : 0, c.overdue ? { v: c.overdue, tone: 'red' } : 0, c.hours, c.activeWeight ? { v: Math.round(c.activeWeight * 1000) / 1000, fmt: '0.0%' } : '', p(c.total), xStatus(c.total)]); });
+    name = `NEXtCARE_Scorecard_${mem.name.replace(/\s+/g, '_')}_${S.ui.year}.csv`; title = 'Scorecard'; sub = `${mem.name} · ${S.ui.year}`;
   }
-  const csv = '\uFEFF' + rows.map(r => r.map(q).join(',')).join('\r\n');
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-  a.download = name; document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  toast(`${S.ui.lang === 'ar' ? 'تم التصدير' : 'Exported'} ${name}`, 'success');
+  downloadCSV(rows, name, title, sub);
 }
 
 /* ============================================================
@@ -2988,7 +2987,7 @@ document.addEventListener('click', (e) => {
     case 'sheet-download': {
       if (!OPEN_SHEET) break;
       const { r, sh } = OPEN_SHEET; const mem = S.users.find(u => u.id === r.memberId) || S.team.find(u => u.id === r.memberId);
-      FB.downloadSheet([sh.head, ...sh.rows], `${(mem?.name || 'sheet').replace(/[^A-Za-z0-9 _-]+/g, '')} ${r.date}.xlsx`);
+      FB.downloadStyled(`${(mem?.name || 'sheet').replace(/[^A-Za-z0-9 _-]+/g, '')} ${r.date}.xlsx`, [{ name: 'Sheet', title: `NEXtCARE · Daily sheet`, subtitle: `${mem?.name || ''} · ${r.date}`, rows: [sh.head, ...sh.rows] }]);
       break;
     }
     case 'gen-pass': { const p = $('#mpass'); if (p) { p.value = randomPassword(); p.focus(); p.select(); } break; }

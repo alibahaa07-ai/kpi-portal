@@ -4,7 +4,9 @@ set -e
 cd "$(dirname "$0")"
 [ -d node_modules ] || npm install --silent
 npx tailwindcss -c tailwind.config.js -i src/input.css -o .build.css --minify 2>/dev/null
-npx esbuild src/fb.js --bundle --minify --format=iife --outfile=.fb.js --log-level=warning
+# The Excel library's codepage tables (old .xls text encodings, ~800 KB) are left out, as before.
+node -e 'require("esbuild").build({ entryPoints: ["src/fb.js"], bundle: true, minify: true, format: "iife", outfile: ".fb.js", logLevel: "warning",
+  plugins: [{ name: "no-codepages", setup(b) { b.onResolve({ filter: /cpexcel/ }, a => ({ path: a.path, namespace: "no-cp" })); b.onLoad({ filter: /.*/, namespace: "no-cp" }, () => ({ contents: "module.exports = undefined;" })); } }] }).catch(() => process.exit(1))'
 # build <config file> <output file>
 build() { CFG="$1" OUT="$2" node -e '
 const fs=require("fs");

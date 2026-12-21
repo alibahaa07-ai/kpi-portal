@@ -11,7 +11,7 @@ import {
   collection, query, where, writeBatch, connectFirestoreEmulator,
 } from 'firebase/firestore';
 
-import { read as readWorkbook, writeFile as writeWorkbook, utils as xlsxUtils } from 'xlsx';
+import { read as readWorkbook, write as writeBook, utils as xlsxUtils, CFB } from 'xlsx-js-style';
 
 let config, app, auth, db;
 
@@ -182,10 +182,67 @@ const FB = {
     return { sheet: wb.SheetNames[0] || '', rows: [] };
   },
 
-  downloadSheet(aoa, fileName) {
+  downloadSheet(aoa, fileName) { this.downloadStyled(fileName, [{ name: 'Sheet1', rows: aoa }]); },
+
+  // Excel file in the portal's look: navy title and header, borders, banded rows, column widths,
+  // and coloured cells. A cell can be a value or { v, tone: 'green'|'amber'|'red'|'muted', fmt, bold }.
+  // sheets: [{ name, title, subtitle, rows: [header, ...body] }]
+  downloadStyled(fileName, sheets) {
+    const NAVY = '112A56', TEAL = '008A8E', LINE = 'E2E8F0', BAND = 'F8FAFC';
+    const TONES = { green: ['D1FAE5', '065F46'], amber: ['FEF3C7', '92400E'], red: ['FFE4E6', '9F1239'], muted: ['F1F5F9', '475569'] };
+    const border = { top: { style: 'thin', color: { rgb: LINE } }, bottom: { style: 'thin', color: { rgb: LINE } }, left: { style: 'thin', color: { rgb: LINE } }, right: { style: 'thin', color: { rgb: LINE } } };
+    const font = (o = {}) => ({ name: 'Calibri', sz: 11, color: { rgb: '0F172A' }, ...o });
     const wb = xlsxUtils.book_new();
-    xlsxUtils.book_append_sheet(wb, xlsxUtils.aoa_to_sheet(aoa), 'Sheet1');
-    writeWorkbook(wb, fileName);
+    const used = new Set(), freeze = [];
+    sheets.forEach(({ name, title, subtitle, rows }) => {
+      const top = [];
+      if (title) top.push([{ v: title, s: { font: font({ sz: 14, bold: true, color: { rgb: NAVY } }) } }]);
+      if (subtitle) top.push([{ v: subtitle, s: { font: font({ sz: 10, color: { rgb: '64748B' } }) } }]);
+      if (top.length) top.push([]);
+      const [head = [], ...body] = rows;
+      const ncol = Math.max(head.length, ...body.map(r => r.length), 1);
+      const hdr = head.map(h => ({ v: String(h ?? ''), t: 's', s: { font: font({ bold: true, color: { rgb: 'FFFFFF' } }), fill: { fgColor: { rgb: NAVY } }, alignment: { vertical: 'center', horizontal: 'center', wrapText: true }, border } }));
+      const cells = body.map((r, i) => Array.from({ length: ncol }, (_, c) => {
+        const raw = r[c]; const o = raw && typeof raw === 'object' && 'v' in raw ? raw : { v: raw };
+        const tone = TONES[o.tone];
+        const v = o.v == null ? '' : o.v;
+        const cell = { v, t: typeof v === 'number' ? 'n' : 's', s: {
+          font: font({ bold: !!o.bold || !!tone, color: { rgb: tone ? tone[1] : '0F172A' } }),
+          fill: { fgColor: { rgb: tone ? tone[0] : i % 2 ? BAND : 'FFFFFF' } },
+          alignment: { vertical: 'top', horizontal: typeof v === 'number' ? 'right' : 'left', wrapText: String(v).length > 60 }, border } };
+        if (o.fmt) cell.z = o.fmt; else if (typeof v === 'number' && !Number.isInteger(v)) cell.z = '#,##0.00'; else if (typeof v === 'number' && Math.abs(v) >= 1000) cell.z = '#,##0';
+        if (cell.z) cell.s.numFmt = cell.z;
+        return cell;
+      }));
+      const aoa = [...top, hdr, ...cells];
+      const ws = xlsxUtils.aoa_to_sheet(aoa);
+      // Column widths from the longest text in each column.
+      ws['!cols'] = Array.from({ length: ncol }, (_, c) => ({ wch: Math.min(48, Math.max(8, ...[hdr[c]?.v, ...cells.map(r => r[c].z === '0.0%' ? '100.0%' : r[c].v)].map(v => String(v ?? '').length + 2))) }));
+      ws['!rows'] = aoa.map((_, i) => i === top.length ? { hpt: 30 } : null);
+      ws['!margins'] = { left: 0.4, right: 0.4, top: 0.5, bottom: 0.5, header: 0.3, footer: 0.3 };
+      freeze.push(top.length + 1);
+      if (title) ws['!merges'] = [{ s: { r: 0, c: 0 }, e: { r: 0, c: Math.max(0, ncol - 1) } }];
+      // Excel sheet names: at most 31 characters, no []:*?/\ and unique.
+      let nm = String(name || 'Sheet1').replace(/[\[\]:*?/\\]/g, ' ').slice(0, 31) || 'Sheet1'; let k = 2;
+      while (used.has(nm)) nm = `${nm.slice(0, 28)} ${k++}`; used.add(nm);
+      xlsxUtils.book_append_sheet(wb, ws, nm);
+    });
+    // Print settings the library does not write: landscape, fit all columns on one page width,
+    // and the header row frozen while scrolling.
+    const zip = CFB.read(new Uint8Array(writeBook(wb, { type: 'array', bookType: 'xlsx' })), { type: 'array' });
+    freeze.forEach((n, i) => {
+      const e = CFB.find(zip, `/xl/worksheets/sheet${i + 1}.xml`); if (!e) return;
+      let x = new TextDecoder().decode(e.content);
+      x = x.replace(/(<worksheet[^>]*>)/, '$1<sheetPr><pageSetUpPr fitToPage="1"/></sheetPr>')
+        .replace('<sheetView workbookViewId="0"/>', `<sheetView workbookViewId="0"><pane ySplit="${n}" topLeftCell="A${n + 1}" activePane="bottomLeft" state="frozen"/></sheetView>`)
+        .replace(/(<pageMargins[^>]*\/>)/, '$1<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>');
+      e.content = new TextEncoder().encode(x); e.size = e.content.length;
+    });
+    const out = CFB.write(zip, { fileType: 'zip', type: 'array' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+    a.download = fileName.replace(/\.csv$/i, '.xlsx'); document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   },
 
   // A Productivity entry, the Savings rows taken from its sheet and the sheet itself, saved together.
