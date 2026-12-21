@@ -1957,6 +1957,20 @@ function sheetUserProblem(f, who) {
   if (!bad.length) return '';
   return `The User column of this sheet says ${bad.join(', ')}, but ${who.id === S.meId ? 'your' : `${who.name}'s`} sheets must say ${sheetNameOf(who)}. Only ${who.id === S.meId ? 'your own' : 'their own'} sheet can be saved. If the name is just written differently in the sheet, ask your Team Leader to set "Name in sheet" for ${who.id === S.meId ? 'you' : 'this person'}.`;
 }
+// Multi-day upload: each day can be marked Half Day or Sick Leave before saving.
+const SHEET_KINDS = [['Work', 'Work'], ['HalfP', 'Half Day (planned)'], ['HalfU', 'Half Day (not planned)'], ['Sick', 'Sick Leave']];
+const kindDayType = (k) => k === 'HalfP' || k === 'HalfU' ? 'Half Day' : k === 'Sick' ? 'Sick Leave' : 'Work';
+// The day's required cases from the roster (or the daily target with no roster), before any choice.
+function sheetBaseTarget(mid, date) {
+  const code = rosterCode(mid, date), full = S.settings.dailyProductivityTarget;
+  return code === undefined ? full : full * workWeight(code);
+}
+function sheetDayTarget(mid, d) {
+  const k = d.kind || 'Work'; if (k === 'Sick') return 0;
+  const code = rosterCode(mid, d.date); const full = S.settings.dailyProductivityTarget;
+  if (k === 'HalfP' || k === 'HalfU') return full * S.settings.halfDayFactor;
+  return code === undefined ? full : full * workWeight(code);
+}
 function daySheetBox() {
   if (!DAY_SHEET) return `<label id="dropzone" data-drop="claims" class="mt-3 flex flex-col items-center justify-center gap-1.5 p-6 rounded-xl border-2 border-dashed border-slate-300 dark:border-slate-700 hover:border-brandteal hover:bg-brandteal/5 cursor-pointer text-center transition">
       <span class="w-11 h-11 rounded-full bg-brandteal/10 text-brandteal flex items-center justify-center">${ic('download', 'w-5 h-5 rotate-180')}</span>
@@ -2016,13 +2030,18 @@ function daySheetBox() {
       </div>
       ${checks}
       <div class="mt-3 max-h-72 overflow-auto thin-scroll rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
-        <table class="min-w-full text-xs"><thead class="${THEAD} sticky top-0"><tr>${['Date', 'Cases', 'vs target', 'Approved', 'Pended', 'Denied', 'Savings', 'SMO', ''].map(h => `<th class="${TH}">${h}</th>`).join('')}</tr></thead>
+        <table class="min-w-full text-xs"><thead class="${THEAD} sticky top-0"><tr>${['Date', 'Cases', 'vs target', 'Approved', 'Pended', 'Denied', 'Savings', 'SMO', 'Day type', ''].map(h => `<th class="${TH}">${h}</th>`).join('')}</tr></thead>
         <tbody id="sheet-days-body" class="divide-y divide-slate-100 dark:divide-slate-800">${f.days.map(d => {
           const t0 = decisionTotals([{ fileDecisions: d.decisions }]);
-          return `<tr class="${d.status === 'exists' ? 'opacity-50' : ''}"><td class="${TD} font-medium">${fmtDate(d.date)} <span class="text-slate-400">${dayName(d.date)}</span></td><td class="${TD} tabnum font-semibold">${d.total}</td><td class="${TD}">${(() => { const tg = S.settings.dailyProductivityTarget || 1, p0 = d.total / tg; return `<div class="flex items-center gap-1.5"><div class="w-16 h-1.5 rounded bg-slate-100 dark:bg-slate-800 overflow-hidden"><div class="h-full ${p0 >= S.settings.greenThreshold ? 'bg-emerald-500' : p0 >= S.settings.yellowThreshold ? 'bg-amber-500' : 'bg-rose-500'}" style="width:${Math.min(p0, 1) * 100}%"></div></div><span class="tabnum text-slate-500">${Math.round(p0 * 100)}%</span></div>`; })()}</td><td class="${TD} tabnum text-emerald-700 dark:text-emerald-300">${t0.approved}</td><td class="${TD} tabnum text-amber-700 dark:text-amber-300">${t0.pended}</td><td class="${TD} tabnum text-rose-700 dark:text-rose-300">${t0.denied}</td><td class="${TD} tabnum">${d.savingsAED ? fmtAED(d.savingsAED) : '—'}</td><td class="${TD} tabnum">${d.smo.length || '—'}</td><td class="${TD}">${statusCell(d)}</td></tr>`;
+          return `<tr class="${d.status === 'exists' ? 'opacity-50' : ''}"><td class="${TD} font-medium">${fmtDate(d.date)} <span class="text-slate-400">${dayName(d.date)}</span></td><td class="${TD} tabnum font-semibold">${d.total}</td><td class="${TD}">${(() => { const tg = sheetDayTarget(activeId(), d); if (!tg) return `<span class="text-slate-400">No target</span>`; const p0 = d.total / tg; return `<div class="flex items-center gap-1.5"><div class="w-16 h-1.5 rounded bg-slate-100 dark:bg-slate-800 overflow-hidden"><div class="h-full ${p0 >= S.settings.greenThreshold ? 'bg-emerald-500' : p0 >= S.settings.yellowThreshold ? 'bg-amber-500' : 'bg-rose-500'}" style="width:${Math.min(p0, 1) * 100}%"></div></div><span class="tabnum text-slate-500">${Math.round(p0 * 100)}%</span></div>`; })()}</td><td class="${TD} tabnum text-emerald-700 dark:text-emerald-300">${t0.approved}</td><td class="${TD} tabnum text-amber-700 dark:text-amber-300">${t0.pended}</td><td class="${TD} tabnum text-rose-700 dark:text-rose-300">${t0.denied}</td><td class="${TD} tabnum">${d.savingsAED ? fmtAED(d.savingsAED) : '—'}</td><td class="${TD} tabnum">${d.smo.length || '—'}</td><td class="${TD}">${(() => {
+            if (d.status === 'exists') return '';
+            const base = sheetBaseTarget(activeId(), d.date), offRoster = rosterCode(activeId(), d.date) !== undefined && !isWorkCode(rosterCode(activeId(), d.date));
+            if (!d.kind && d.total >= base && !offRoster) return '<span class="text-slate-400">Work</span>';
+            return `<select data-change="sheet-kind" data-i="${f.days.indexOf(d)}" aria-label="Day type for ${fmtDate(d.date)}" class="h-7 rounded-md border px-1.5 text-xs ${d.kind && d.kind !== 'Work' ? 'border-amber-400 bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-200' : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900'}">${SHEET_KINDS.map(([v, l]) => `<option value="${v}" ${(d.kind || 'Work') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+          })()}</td><td class="${TD}">${statusCell(d)}</td></tr>`;
         }).join('')}</tbody></table>
       </div>
-      <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">Each date is saved as its own ${esc(PROD_DAY_TYPE)} day, with Cases Done taken from the sheet.</p>
+      <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">Each date is saved as its own day, with Cases Done taken from the sheet. A day under target or off the roster can be marked <b>Half Day</b> or <b>Sick Leave</b> in "Day type": it changes the required cases once a Team Leader approves it.</p>
       ${warnings}
     </div>`;
 }
@@ -2600,7 +2619,7 @@ function otRange() {
 function overtimeRows(from, to) {
   const out = [];
   S.team.forEach(mem => S.logs.productivity.filter(r => r.memberId === mem.id && r.date >= from && r.date <= to && counts(r)).forEach(r => {
-    const done = casesOf(r); if (!done) return;
+    const done = casesOf(r); if (!done || LEAVE_TYPES.includes(r.dayType)) return;
     const target = Math.ceil(dayTarget(r)); const extra = done - target; if (extra <= 0) return;
     const code = rosterCode(mem.id, r.date);
     out.push({ date: r.date, mem, shift: code !== undefined ? String(code) : r.dayType || '', target, done, extra, offDay: !target });
@@ -3156,7 +3175,7 @@ async function saveSheetDays(sheet, form, btn) {
   if (!single) toast(`Saving ${days.length} days…`, 'info');
   for (const d of days) {
     const row = {
-      memberId: form.memberId, approval: form.approval, dayType: form.dayType, planned: form.planned || 'Yes', notes: '',
+      memberId: form.memberId, approval: form.approval, dayType: single ? form.dayType : kindDayType(d.kind), planned: single ? form.planned || 'Yes' : d.kind === 'HalfU' ? 'No' : 'Yes', notes: '',
       date: d.date, cases: single ? form.cases : d.total,
       fileName: sheet.name.slice(0, 200), fileClaims: d.total, fileApproved: d.approved, fileTotal: d.total, fileDecisions: d.decisions,
       fileSavingsAED: Math.round(d.savingsAED * 100) / 100, fileSmo: d.smo.length, fileByCountry: d.byCountry, fileDataChanged: d.dataChanged.length,
@@ -3204,6 +3223,7 @@ document.addEventListener('change', (e) => {
   if (ch === 'roster-match') { if (ROSTER_DRAFT) { ROSTER_DRAFT.people[+el.dataset.i].uid = el.value || null; render(); } return; }
   if (ch === 'claim-split') { saveSplit(el.dataset.key, el.value); return; }
   if (ch === 'claims-file') { loadDaySheet(el.files && el.files[0]); return; }
+  if (ch === 'sheet-kind') { const d = DAY_SHEET && DAY_SHEET.days[+el.dataset.i]; if (d) { d.kind = el.value; renderKeepForm(); } return; }
   if (el.id === 'f-dayType' && el.closest('form[data-log="productivity"]')) { PROD_DAY_TYPE = el.value; renderKeepForm(); return; }
   if (ch === 'member-market') {
     const id = el.dataset.id, market = el.value;
