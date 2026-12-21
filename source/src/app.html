@@ -38,12 +38,12 @@ const DEFAULT_SETTINGS = {
   monthlySavingsTarget: 400000,
   monthlySmoTarget: 6,
   monthlyLearningTarget: 4,
-  maxPendingRate: 0.10,
+  maxPendingRate: 0.05,
   unplannedPenalty: 0.10,
   greenThreshold: 0.90,
   yellowThreshold: 0.75,
   // Same weights as the monthly team scorecard. weightsVersion 2 replaces older saved weights once.
-  weightsVersion: 2,
+  weightsVersion: 3,
   weights: { productivity: 0.35, pending: 0.05, smo: 0.05, savings: 0.25, quality: 0.15, followups: 0.05, schedule: 0.05, learning: 0.05 },
   fxRates: {
     'UAE': { currency: 'AED', rate: 1.0 },
@@ -392,7 +392,7 @@ async function reloadData(profile) {
   S.users = d.users.map(pick);
   S.settings = d.settings ? { ...clone(DEFAULT_SETTINGS), ...d.settings } : clone(DEFAULT_SETTINGS);
   // Older saved weights (before the scorecard weights) are replaced once; the leader can still edit them.
-  if ((+S.settings.weightsVersion || 0) < DEFAULT_SETTINGS.weightsVersion) { S.settings.weights = clone(DEFAULT_SETTINGS.weights); S.settings.weightsVersion = DEFAULT_SETTINGS.weightsVersion; }
+  if ((+S.settings.weightsVersion || 0) < DEFAULT_SETTINGS.weightsVersion) { S.settings.weights = clone(DEFAULT_SETTINGS.weights); S.settings.maxPendingRate = DEFAULT_SETTINGS.maxPendingRate; S.settings.weightsVersion = DEFAULT_SETTINGS.weightsVersion; }
   S.logs = emptyLogs();
   mergeEntries(d.entries);
   setSplits(d.splits || []);
@@ -552,9 +552,9 @@ function calc(mid, m, d = null) {
     savings: { actual: savingsAED, target: st.monthlySavingsTarget * per, pct: sav.length && st.monthlySavingsTarget > 0 ? savingsAED / (st.monthlySavingsTarget * per) : null },
     smo: { actual: smo.length, target: st.monthlySmoTarget * per, pct: smo.length && st.monthlySmoTarget > 0 ? smo.length / (st.monthlySmoTarget * per) : null },
     quality: { actual: qa, target: 1, pct: qa },
-    // Pending rate = Pended ÷ all cases in the sheets; at or under the limit earns the full weight.
+    // Pending rate = Pended ÷ all cases in the sheets: at or under the limit (5%) earns the full weight, over it earns none.
     pending: (() => { const tot = dec.approved + dec.pended + dec.denied + dec.other, rate = tot ? dec.pended / tot : null, mx = +st.maxPendingRate || 0;
-      return { actual: dec.pended, rate, target: mx, pct: rate == null ? null : rate <= mx ? 1 : mx > 0 ? mx / rate : 0 }; })(),
+      return { actual: dec.pended, rate, target: mx, pct: rate == null ? null : rate <= mx ? 1 : 0 }; })(),
     // Complaints: any CC IP FU case logged for the person is a complaint; none earns the full weight.
     followups: { actual: fu.length, target: 0, pct: prod.length || fu.length ? (fu.length ? 0 : 1) : null },
     schedule: { actual: unplanned, target: 0, pct: prod.length ? Math.max(0, 1 - unplanned * st.unplannedPenalty) : null },
