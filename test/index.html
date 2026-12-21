@@ -3277,6 +3277,7 @@ const DEFAULT_SETTINGS = {
   monthlySmoTarget: 6,
   monthlyLearningTarget: 4,
   maxPendingRate: 0.05,
+  zeroPendingRate: 0.20,
   unplannedPenalty: 0.10,
   greenThreshold: 0.90,
   yellowThreshold: 0.75,
@@ -3790,9 +3791,10 @@ function calc(mid, m, d = null) {
     savings: { actual: savingsAED, target: st.monthlySavingsTarget * per, pct: sav.length && st.monthlySavingsTarget > 0 ? savingsAED / (st.monthlySavingsTarget * per) : null },
     smo: { actual: smo.length, target: st.monthlySmoTarget * per, pct: smo.length && st.monthlySmoTarget > 0 ? smo.length / (st.monthlySmoTarget * per) : null },
     quality: { actual: qa, target: 1, pct: qa },
-    // Pending rate = Pended ÷ all cases in the sheets: at or under the limit (5%) earns the full weight, over it earns none.
-    pending: (() => { const tot = dec.approved + dec.pended + dec.denied + dec.other, rate = tot ? dec.pended / tot : null, mx = +st.maxPendingRate || 0;
-      return { actual: dec.pended, rate, target: mx, pct: rate == null ? null : rate <= mx ? 1 : 0 }; })(),
+    // Pending rate = Pended ÷ all cases in the sheets: up to 5% earns the full weight, 20% or more earns none,
+    // and in between the points go down evenly (about 1 point of the 5% for every 3 points of pending rate).
+    pending: (() => { const tot = dec.approved + dec.pended + dec.denied + dec.other, rate = tot ? dec.pended / tot : null, mx = +st.maxPendingRate || 0, z = Math.max(+st.zeroPendingRate || 0, mx);
+      return { actual: dec.pended, rate, target: mx, pct: rate == null ? null : rate <= mx ? 1 : rate >= z ? 0 : (z - rate) / (z - mx) }; })(),
     // Complaints: any CC IP FU case logged for the person is a complaint; none earns the full weight.
     followups: { actual: fu.length, target: 0, pct: prod.length || fu.length ? (fu.length ? 0 : 1) : null },
     schedule: { actual: unplanned, target: 0, pct: prod.length ? Math.max(0, 1 - unplanned * st.unplannedPenalty) : null },
@@ -5995,7 +5997,8 @@ function viewSettings() {
         ${num('monthlySavingsTarget', 'Monthly savings target (AED)', 'num', 1000)}
         ${num('monthlySmoTarget', 'Monthly SMO target (cases)', 'num', 1)}
         ${num('monthlyLearningTarget', 'Monthly learning target (hours)', 'num', 0.5)}
-        ${num('maxPendingRate', 'Pending rate limit (% of cases)', 'pct', 1)}
+        ${num('maxPendingRate', 'Pending rate for full points (% of cases)', 'pct', 1)}
+        ${num('zeroPendingRate', 'Pending rate for zero points (% of cases)', 'pct', 1)}
         ${num('unplannedPenalty', 'Unplanned penalty (% per day)', 'pct', 1)}
         ${num('greenThreshold', 'Green threshold (%)', 'pct', 1)}
         ${num('yellowThreshold', 'Yellow threshold (%)', 'pct', 1)}
