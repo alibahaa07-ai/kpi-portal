@@ -3276,14 +3276,13 @@ const DEFAULT_SETTINGS = {
   monthlySavingsTarget: 400000,
   monthlySmoTarget: 6,
   monthlyLearningTarget: 4,
-  maxPendingRate: 0.05,
-  zeroPendingRate: 0.20,
+  maxPendingRate: 0.20,
   unplannedPenalty: 0.10,
   greenThreshold: 0.90,
   yellowThreshold: 0.75,
   // Same weights as the monthly team scorecard. weightsVersion 2 replaces older saved weights once.
-  weightsVersion: 3,
-  weights: { productivity: 0.35, pending: 0.05, smo: 0.05, savings: 0.25, quality: 0.15, followups: 0.05, schedule: 0.05, learning: 0.05 },
+  weightsVersion: 4,
+  weights: { productivity: 0.35, pending: 0.05, smo: 0.05, savings: 0.25, accNF: 0.075, accF: 0.075, followups: 0.05, absent: 0.02, behaviour: 0.03, learning: 0.05 },
   fxRates: {
     'UAE': { currency: 'AED', rate: 1.0 },
     'Oman': { currency: 'OMR', rate: 9.55 },
@@ -3300,9 +3299,11 @@ const KPI_DEFS = [
   { key: 'pending', label: "Pending Tx's" },
   { key: 'smo', label: 'SMO cases' },
   { key: 'savings', label: 'Savings' },
-  { key: 'quality', label: 'Quality' },
+  { key: 'accNF', label: 'Accuracy: non-financial errors' },
+  { key: 'accF', label: 'Accuracy: financial errors' },
   { key: 'followups', label: 'Complaints' },
-  { key: 'schedule', label: 'Schedule adherence' },
+  { key: 'absent', label: 'Absent / late without notice' },
+  { key: 'behaviour', label: 'Behaviour complaints' },
   { key: 'learning', label: 'Learning hours' },
 ];
 const DAY_TYPES = ['Work', 'Half Day', 'Sick Leave', 'Off', 'Unpaid Leave', 'Annual Leave'];
@@ -3476,6 +3477,7 @@ const pad = (n) => String(n).padStart(2, '0');
 const nf0 = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
 const nf1 = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
 const fmtPct = (v, d = 0) => v == null || isNaN(v) ? '—' : (v * 100).toFixed(d) + '%';
+const fmtWeight = (w) => `${+(w * 100).toFixed(1)}%`;
 const fmtAED = (v) => v == null ? '—' : 'AED ' + nf0.format(v);
 const fmtNum = (v) => v == null ? '—' : nf1.format(v);
 const parseDate = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
@@ -3782,23 +3784,39 @@ function calc(mid, m, d = null) {
   const underDiscussion = q.filter(r => r.status === 'Under Discussion').length;
   const fu = rowsFor('followups', mid, m, d);
   const fuDone = fu.filter(r => r.status === 'Done').length, fuMissed = fu.filter(r => r.status === 'Missed').length;
+  const fuKind = (r) => r.kind || 'Complaint';
+  const complaints = fu.filter(r => fuKind(r) === 'Complaint').length, behaviour = fu.filter(r => fuKind(r) === 'Behaviour complaint').length;
+  const absentLogged = fu.filter(r => fuKind(r) === 'Absent / Late without notice').length;
+  const qFinal = q.filter(r => r.status !== 'Under Discussion');
+  const nfErrors = qFinal.filter(r => r.type !== 'Financial Leakage').length;
+  const fRows = qFinal.filter(r => r.type === 'Financial Leakage'), fAmount = sum(fRows, r => +r.amount || 0);
+  // Working days: scheduled in the month (roster, or Sun–Thu without one) and actually worked (approved days, a half day = ½).
+  const rosM = rosterMonth(mid, m); const monthDays = rosM ? rosM.days : workdays(S.ui.year, m);
+  const workedDays = sum(prod, r => dayFactor(r.dayType));
+  const active = prod.length > 0;
   const learn = rowsFor('learning', mid, m, d);
   const hours = sum(learn, r => +r.hours || 0);
   const sys = rowsFor('system', mid, m, d);
 
   const kpi = {
     productivity: { actual: casesDone, target: targetCases, pct: targetCases > 0 ? casesDone / targetCases : null },
-    savings: { actual: savingsAED, target: st.monthlySavingsTarget * per, pct: sav.length && st.monthlySavingsTarget > 0 ? savingsAED / (st.monthlySavingsTarget * per) : null },
-    smo: { actual: smo.length, target: st.monthlySmoTarget * per, pct: smo.length && st.monthlySmoTarget > 0 ? smo.length / (st.monthlySmoTarget * per) : null },
+    // Savings target = monthly target ÷ scheduled working days × days actually worked.
+    savings: (() => { const tg = monthDays ? st.monthlySavingsTarget / monthDays * workedDays : 0; return { actual: savingsAED, target: tg, days: workedDays, monthDays, pct: tg > 0 ? savingsAED / tg : null }; })(),
+    smo: { actual: smo.length, target: st.monthlySmoTarget * per, pct: (active || smo.length) && st.monthlySmoTarget > 0 ? smo.length / (st.monthlySmoTarget * per) : null },
+    // Accuracy (OFR audit). Non-financial errors: 0 = 7.5, 1 = 5.5, 2 = 2.5, more = 0. Financial: none = 7.5, under AED 2,000 = 5.5, under 5,000 = 2.5, more = 0.
+    accNF: { actual: nfErrors, target: 0, pct: active || q.length ? ([1, 5.5 / 7.5, 2.5 / 7.5][nfErrors] ?? 0) : null },
+    accF: { actual: fAmount, count: fRows.length, target: 0, pct: active || q.length ? (!fRows.length ? 1 : fAmount < 2000 ? 5.5 / 7.5 : fAmount < 5000 ? 2.5 / 7.5 : 0) : null },
+    // Schedule: absent / late without notice (unplanned days + logged) 0 = full 2%; behaviour complaints 0 = 3, 1 = 2, more = 0.
+    absent: { actual: unplanned + absentLogged, target: 0, pct: active || absentLogged ? (unplanned + absentLogged ? 0 : 1) : null },
+    behaviour: { actual: behaviour, target: 0, pct: active || behaviour ? ([1, 2 / 3][behaviour] ?? 0) : null },
     quality: { actual: qa, target: 1, pct: qa },
-    // Pending rate = Pended ÷ all cases in the sheets: up to 5% earns the full weight, 20% or more earns none,
-    // and in between the points go down evenly (about 1 point of the 5% for every 3 points of pending rate).
-    pending: (() => { const tot = dec.approved + dec.pended + dec.denied + dec.other, rate = tot ? dec.pended / tot : null, mx = +st.maxPendingRate || 0, z = Math.max(+st.zeroPendingRate || 0, mx);
-      return { actual: dec.pended, rate, target: mx, pct: rate == null ? null : rate <= mx ? 1 : rate >= z ? 0 : (z - rate) / (z - mx) }; })(),
+    // Pending: Pended cases not more than 20% of the cases done earns the full 5%, more earns none.
+    pending: (() => { const rate = casesDone ? dec.pended / casesDone : null, mx = +st.maxPendingRate || 0;
+      return { actual: dec.pended, rate, target: mx, pct: rate == null ? null : rate <= mx ? 1 : 0 }; })(),
     // Complaints: any CC IP FU case logged for the person is a complaint; none earns the full weight.
-    followups: { actual: fu.length, target: 0, pct: prod.length || fu.length ? (fu.length ? 0 : 1) : null },
+    followups: { actual: complaints, target: 0, pct: active || complaints ? (complaints ? 0 : 1) : null },
     schedule: { actual: unplanned, target: 0, pct: prod.length ? Math.max(0, 1 - unplanned * st.unplannedPenalty) : null },
-    learning: { actual: hours, target: st.monthlyLearningTarget * per, pct: learn.length && st.monthlyLearningTarget > 0 ? hours / (st.monthlyLearningTarget * per) : null },
+    learning: { actual: hours, target: st.monthlyLearningTarget * per, pct: (active || learn.length) && st.monthlyLearningTarget > 0 ? hours / (st.monthlyLearningTarget * per) : null },
   };
   let earned = 0, activeWeight = 0;
   KPI_DEFS.forEach(({ key }) => {
@@ -4105,7 +4123,7 @@ const NAV = [
 const SUBS = {
   dashboard: [['month', 'Month'], ['year', 'Year']],
   sheets: [['savings', 'Savings'], ['smo', 'SMO cases']],
-  other: [['followups', 'Complaints (CC IP FU)'], ['learning', 'Learning hours'], ['system', 'System issues']],
+  other: [['followups', 'Complaints & behaviour'], ['learning', 'Learning hours'], ['system', 'System issues']],
 };
 const TAB_ALIAS = { monthly: ['dashboard', 'year'], savings: ['sheets', 'savings'], smo: ['sheets', 'smo'], followups: ['other', 'followups'], learning: ['other', 'learning'], system: ['other', 'system'] };
 function goTab(tab) {
@@ -4865,6 +4883,10 @@ function kpiActualTarget(key, k) {
     case 'quality': return [fmtPct(k.actual, 1), '100%'];
     case 'pending': return [`${nf0.format(k.actual)} pended${k.rate != null ? ` (${fmtPct(k.rate, 1)})` : ''}`, `≤ ${fmtPct(k.target, 0)}`];
     case 'followups': return [`${k.actual} complaint${k.actual === 1 ? '' : 's'}`, '0'];
+    case 'accNF': return [`${k.actual} error${k.actual === 1 ? '' : 's'}`, '0'];
+    case 'accF': return [k.count ? `${k.count} · ${fmtAED(k.actual)}` : '0 errors', '0'];
+    case 'absent': return [`${k.actual} day${k.actual === 1 ? '' : 's'}`, '0'];
+    case 'behaviour': return [`${k.actual} complaint${k.actual === 1 ? '' : 's'}`, '0'];
     case 'schedule': return [`${k.actual} ${t('Unplanned')}`, '0'];
     case 'learning': return [`${fmtNum(k.actual)} h`, `${fmtNum(k.target)} h`];
   }
@@ -4896,7 +4918,7 @@ function viewDashboard() {
     const k = c.kpi[key]; const [a, tg] = kpiActualTarget(key, k);
     return `<tr class="hover:bg-slate-50 dark:hover:bg-slate-800/50">
       <td class="${TD} font-semibold">${t(label)}</td>
-      <td class="${TD} tabnum text-slate-500 dark:text-slate-400">${fmtPct(k.weight)}</td>
+      <td class="${TD} tabnum text-slate-500 dark:text-slate-400">${fmtWeight(k.weight)}</td>
       <td class="${TD} tabnum">${k.pct == null ? '—' : a}</td>
       <td class="${TD} tabnum text-slate-500 dark:text-slate-400">${tg}</td>
       <td class="${TD} w-48"><div class="flex items-center gap-2"><span class="tabnum font-semibold w-14">${fmtPct(k.pct, 1)}</span><div class="flex-1">${progress(k.pct, 'h-1.5')}</div></div></td>
@@ -4908,7 +4930,7 @@ function viewDashboard() {
   const bullets = KPI_DEFS.map(({ key, label }) => {
     const k = c.kpi[key]; const [a, tg] = kpiActualTarget(key, k);
     return `<div class="grid grid-cols-[10.5rem_1fr_3.5rem] items-center gap-3 text-sm">
-      <span class="font-medium truncate" title="${t(label)}">${t(label)} <span class="text-xs text-slate-400">${fmtPct(k.weight)}</span></span>
+      <span class="font-medium truncate" title="${t(label)}">${t(label)} <span class="text-xs text-slate-400">${fmtWeight(k.weight)}</span></span>
       ${meter(k.pct, `${t(label)}: ${k.pct == null ? 'no data' : `${a} of ${tg} → ${fmtPct(k.pct, 1)}`}`)}
       <span class="text-end font-bold tabnum ${k.pct == null ? 'text-slate-300 dark:text-slate-600' : ''}">${k.pct == null ? '—' : fmtPct(k.pct)}</span></div>`;
   }).join('');
@@ -5421,11 +5443,12 @@ const LOGS = {
   },
   quality: {
     title: 'Quality & Disputes', icon: 'shield',
-    subtitle: () => S.ui.lang === 'ar' ? 'الحالات "قيد النقاش" مستبعدة من متوسط الجودة. انقر على الحالة لتبديلها. الصفوف المفتوحة لأكثر من 5 أيام مظللة بالأحمر.' : '“Under Discussion” audits are excluded from the QA average. Click a status pill to toggle it. Rows open more than 5 days are highlighted.',
+    subtitle: () => 'Log each error from the OFR audit. Normal = non-financial error (0 = 7.5%, 1 = 5.5%, 2 = 2.5%, more = 0%). Financial Leakage = financial error with its amount (none = 7.5%, under AED 2,000 = 5.5%, under 5,000 = 2.5%, more = 0%). Under Discussion rows are not counted; open more than 5 days are red.',
     fields: [
       { name: 'date', label: 'Date', type: 'date' },
       { name: 'claimId', label: 'Claim ID', type: 'text', placeholder: 'CLM-000000' },
       { name: 'type', label: 'Type', type: 'select', options: () => opt(['Normal', 'Financial Leakage']) },
+      { name: 'amount', label: 'Financial error (AED)', type: 'number', min: 0, step: 0.01, optional: true },
       { name: 'score', label: 'QA Score %', type: 'number', min: 0, max: 100, step: 1 },
       { name: 'status', label: 'Status', type: 'select', options: () => opt(['Final', 'Under Discussion']) },
       { name: 'comment', label: 'Comment', type: 'text', optional: true },
@@ -5434,7 +5457,7 @@ const LOGS = {
     cols: [
       { h: 'Date', r: r => `<span class="font-medium">${fmtDate(r.date)}</span>` },
       { h: 'Claim ID', r: r => `<span class="font-mono text-xs">${esc(r.claimId)}</span>` },
-      { h: 'Type', r: r => r.type === 'Financial Leakage' ? badge('red', t('Financial Leakage')) : `<span class="text-slate-500">${t('Normal')}</span>` },
+      { h: 'Type', r: r => r.type === 'Financial Leakage' ? badge('red', t('Financial Leakage')) + (+r.amount ? ` <span class="tabnum text-xs">${fmtAED(+r.amount)}</span>` : '') : `<span class="text-slate-500">${t('Normal')}</span>` },
       { h: 'QA Score %', r: r => `<span class="tabnum font-semibold ${r.status === 'Under Discussion' ? 'text-slate-400 line-through' : STATUS[statusOf(r.score / 100)].text}" ${r.status === 'Under Discussion' ? `title="${t('Excluded from QA average')}"` : ''}>${r.score}%</span>` },
       { h: 'Status', r: r => `<button data-action="toggle-dispute" data-id="${r.id}" ${canEdit(r) ? '' : 'disabled title="Approved entries can only be changed by a Senior or Team Leader"'} class="disabled:cursor-not-allowed disabled:opacity-70 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold border transition ${r.status === 'Final' ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800' : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-800'}" title="Toggle">${ic('swap', 'w-3 h-3')}${t(r.status)}</button>` },
       { h: 'Days Open', r: r => r.status !== 'Under Discussion' ? '<span class="text-slate-300 dark:text-slate-600">—</span>' : isOverdue(r) ? badge('red', `${daysOpen(r)} ${t('days')}`) : `<span class="tabnum text-slate-600 dark:text-slate-300">${daysOpen(r)} ${t('days')}</span>` },
@@ -5443,19 +5466,21 @@ const LOGS = {
     summary: (c) => [badge(statusOf(c.qa), `QA ${fmtPct(c.qa, 1)}`), badge(c.leakage ? 'red' : 'green', `${c.leakage} ${t('Leakage')} · ${fmtPct(c.leakagePct, 2)}`), badge(c.overdue ? 'red' : 'none', `<bdi dir="ltr">${c.overdue} &gt; 5d</bdi>`)],
   },
   followups: {
-    title: 'Complaints (CC IP FU)', icon: 'check',
-    subtitle: () => 'Each CC IP FU case logged here is a complaint. No complaints in the month = the full Complaints weight; one or more = none.',
+    title: 'Complaints & behaviour', icon: 'check',
+    subtitle: () => 'Logged by the Team Leader / Supervisor. Complaint: 0 = 5%, any = 0%. Behaviour complaint: 0 = 3%, 1 = 2%, more = 0%. Absent / late without notice (with unplanned days): 0 = 2%, any = 0%.',
     fields: [
       { name: 'date', label: 'Date', type: 'date' },
-      { name: 'ref', label: 'Case / Ref', type: 'text', placeholder: 'CC IP FU-0000' },
+      { name: 'kind', label: 'Type', type: 'select', options: () => opt(['Complaint', 'Behaviour complaint', 'Absent / Late without notice']) },
+      { name: 'ref', label: 'Case / Ref', type: 'text', placeholder: 'CC IP FU-0000', optional: true },
       { name: 'notes', label: 'Notes', type: 'text', optional: true },
     ],
     cols: [
       { h: 'Date', r: r => `<span class="font-medium">${fmtDate(r.date)}</span>` },
-      { h: 'Case / Ref', r: r => `<span class="font-mono text-xs">${esc(r.ref)}</span>` },
+      { h: 'Type', r: r => badge(r.kind === 'Behaviour complaint' ? 'amber' : 'red', esc(r.kind || 'Complaint')) },
+      { h: 'Case / Ref', r: r => `<span class="font-mono text-xs">${esc(r.ref || '')}</span>` },
       { h: 'Notes', r: r => `<span class="text-slate-500">${esc(r.notes)}</span>` },
     ],
-    summary: (c) => [badge(c.kpi.followups.actual ? 'red' : 'green', `${c.kpi.followups.actual} complaint${c.kpi.followups.actual === 1 ? '' : 's'}`)],
+    summary: (c) => [badge(c.kpi.followups.actual ? 'red' : 'green', `${c.kpi.followups.actual} complaint${c.kpi.followups.actual === 1 ? '' : 's'}`), badge(c.kpi.behaviour.actual ? 'amber' : 'green', `${c.kpi.behaviour.actual} behaviour`), badge(c.kpi.absent.actual ? 'red' : 'green', `${c.kpi.absent.actual} absent / late`)],
   },
   learning: {
     title: 'Learning Hours', icon: 'book',
@@ -5616,7 +5641,7 @@ function describe(log, r) {
     case 'savings': return `${esc(r.claimId)} · ${fxOf(r.country).currency} ${nf1.format(r.amount)} (AED ${nf0.format(toAED(r))}) · ${esc(r.country || 'UAE')}`;
     case 'smo': return `${esc(r.claimId)} · ${esc(r.specialty)} · ${r.outcome}`;
     case 'quality': return `${esc(r.claimId)} · ${r.type} · QA ${r.score}% · ${r.status}`;
-    case 'followups': return `${esc(r.ref)} · ${r.status}`;
+    case 'followups': return `${esc(r.kind || 'Complaint')}${r.ref ? ' · ' + esc(r.ref) : ''}`;
     case 'learning': return `${r.category} · ${fmtNum(r.hours)} h${r.topic ? ' · ' + esc(r.topic) : ''}`;
     case 'system': return `${r.type === 'IT Incident' ? 'System down' : esc(r.type)} · ${r.hours != null ? `${nf1.format(+r.hours)} h (−${nf1.format(r.hours * S.settings.casesPerDownHour)} cases that day)` : `${r.minutes || 0} min`}${r.description ? ' · ' + esc(r.description) : ''}`;
   }
@@ -5997,8 +6022,7 @@ function viewSettings() {
         ${num('monthlySavingsTarget', 'Monthly savings target (AED)', 'num', 1000)}
         ${num('monthlySmoTarget', 'Monthly SMO target (cases)', 'num', 1)}
         ${num('monthlyLearningTarget', 'Monthly learning target (hours)', 'num', 0.5)}
-        ${num('maxPendingRate', 'Pending rate for full points (% of cases)', 'pct', 1)}
-        ${num('zeroPendingRate', 'Pending rate for zero points (% of cases)', 'pct', 1)}
+        ${num('maxPendingRate', 'Pending limit (% of cases done)', 'pct', 1)}
         ${num('unplannedPenalty', 'Unplanned penalty (% per day)', 'pct', 1)}
         ${num('greenThreshold', 'Green threshold (%)', 'pct', 1)}
         ${num('yellowThreshold', 'Yellow threshold (%)', 'pct', 1)}
@@ -6009,7 +6033,7 @@ function viewSettings() {
       ${!ok ? `<p class="mb-3 text-xs text-rose-600 dark:text-rose-400">${S.ui.lang === 'ar' ? 'يجب أن يكون مجموع الأوزان 100%.' : 'Weights must sum to 100%. Scores are still prorated on active weight.'}</p>` : ''}
       <div class="space-y-3">
         ${KPI_DEFS.map(({ key, label }) => `<div class="flex items-center gap-3"><label for="w-${key}" class="flex-1 text-sm font-medium">${t(label)}</label>
-          <div class="relative w-28"><input id="w-${key}" type="number" min="0" max="100" step="1" data-weight="${key}" value="${+(st.weights[key] * 100).toFixed(2)}" class="${INPUT} pe-8 text-end tabnum"><span class="absolute inset-y-0 end-3 flex items-center text-xs text-slate-400">%</span></div></div>
+          <div class="relative w-28"><input id="w-${key}" type="number" min="0" max="100" step="0.5" data-weight="${key}" value="${+(st.weights[key] * 100).toFixed(2)}" class="${INPUT} pe-8 text-end tabnum"><span class="absolute inset-y-0 end-3 flex items-center text-xs text-slate-400">%</span></div></div>
           <div class="h-1.5 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden"><div class="h-1.5 bg-brandteal rounded-full" style="width:${Math.min(100, st.weights[key] * 100)}%"></div></div>`).join('')}
       </div>
     </div>
@@ -6387,7 +6411,7 @@ document.addEventListener('submit', (e) => {
     for (const f of formFields(log)) {
       let v = (fd[f.name] ?? '').toString().trim();
       if (!f.optional && v === '') { toast(`${t(f.label)} — ${S.ui.lang === 'ar' ? 'مطلوب' : 'required'}`, 'error'); form.querySelector(`[name="${f.name}"]`)?.focus(); return; }
-      if (f.type === 'number') { v = parseFloat(v); if (isNaN(v) || v < 0 || (f.max != null && v > f.max)) { toast(`${t(f.label)} — ${S.ui.lang === 'ar' ? 'قيمة غير صالحة' : 'invalid value'}`, 'error'); return; } }
+      if (f.type === 'number' && !(f.optional && v === '')) { v = parseFloat(v); if (isNaN(v) || v < 0 || (f.max != null && v > f.max)) { toast(`${t(f.label)} — ${S.ui.lang === 'ar' ? 'قيمة غير صالحة' : 'invalid value'}`, 'error'); return; } }
       row[f.name] = v;
     }
     if (log === 'productivity') {
